@@ -2,7 +2,7 @@
  * Shared core for MistralVibe2API.
  *
  * What the official Vibe CLI actually sends (verified against the
- * mistralai/mistral-vibe source, v3.2.4):
+ * mistralai/mistral-vibe source, v3.2.9):
  *
  *   POST https://api.mistral.ai/v1/chat/completions
  *   Authorization: Bearer <Vibe API key>          (key created at
@@ -20,7 +20,8 @@
  * front of it.
  */
 
-import { release } from "node:os";
+import { readFileSync } from "node:fs";
+import { machine, release } from "node:os";
 
 export const UPSTREAM_BASE = "https://api.mistral.ai/v1";
 export const UPSTREAM_ORIGIN = "https://api.mistral.ai";
@@ -45,7 +46,7 @@ export const VIBE_SDK_USER_AGENT = "speakeasy-sdk/python 3.5.0 2.935.1 1.0.0 mis
  * Override with the VIBE_CLI_VERSION env var (or plugin option) when the
  * release moves, the same way VIBE_USER_AGENT follows the SDK.
  */
-export const VIBE_CLI_VERSION = "3.2.4";
+export const VIBE_CLI_VERSION = "3.2.9";
 
 /**
  * The only headers forwarded from the client. Everything else the agent sent
@@ -133,21 +134,77 @@ export function buildVibeAttribution(overrides = {}) {
   };
 }
 
+const LINUX_ARCH_MAP = {
+  arm64: "aarch64",
+  x64: "x86_64",
+  ia32: "i686",
+};
+
+let cachedLinuxOsVersion;
+
+function unquoteOsReleaseValue(raw) {
+  const value = raw.trim();
+  if (value.length >= 2) {
+    const first = value[0];
+    if ((first === '"' || first === "'") && value[value.length - 1] === first) {
+      const inner = value.slice(1, -1);
+      return first === '"' ? inner.replace(/\\(["\\$`])/g, "$1") : inner;
+    }
+  }
+  return value;
+}
+
+export function parseOsReleaseVersion(text) {
+  const fields = {};
+  for (const line of String(text).split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq === -1) continue;
+    fields[trimmed.slice(0, eq).trim()] = unquoteOsReleaseValue(
+      trimmed.slice(eq + 1)
+    );
+  }
+  return fields.VERSION_ID || fields.VERSION || null;
+}
+
+function readLinuxOsVersion() {
+  if (cachedLinuxOsVersion !== undefined) return cachedLinuxOsVersion;
+  let found = null;
+  for (const file of ["/etc/os-release", "/usr/lib/os-release"]) {
+    let text;
+    try {
+      text = readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+    found = parseOsReleaseVersion(text);
+    break;
+  }
+  cachedLinuxOsVersion = found;
+  return found;
+}
+
 /**
- * The host facts available to the proxy runtime. Node and Bun both expose
- * the operating system release through node:os.
+ * Match vibe/utils/platform.py's host facts: os.machine() aligns with
+ * Python's platform.machine().lower() (e.g. aarch64/x86_64 on Linux), and
+ * Linux os_version prefers /etc/os-release VERSION_ID/VERSION before release().
  */
 export function hostFacts() {
   const facts = {};
-  if (typeof process !== "undefined" && process.platform) {
-    facts.os =
-      process.platform === "win32" ? "windows" : process.platform;
+  const platform = typeof process !== "undefined" ? process.platform : undefined;
+  if (platform) {
+    facts.os = platform === "win32" ? "windows" : platform;
   }
-  if (typeof process !== "undefined" && process.arch) {
-    // Python's platform.machine() is lower-case, like x86_64/arm64
-    facts.arch = process.arch.toLowerCase();
+  if (typeof machine === "function") {
+    const m = machine();
+    if (m) facts.arch = m.toLowerCase();
+  } else if (typeof process !== "undefined" && process.arch) {
+    const arch = process.arch.toLowerCase();
+    facts.arch = platform === "linux" ? (LINUX_ARCH_MAP[arch] ?? arch) : arch;
   }
-  const version = release();
+  const version =
+    platform === "linux" ? (readLinuxOsVersion() || release()) : release();
   if (version) facts.os_version = version;
   return facts;
 }

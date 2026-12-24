@@ -15,6 +15,7 @@ import {
   MODELS,
   openAIModelsFromUpstream,
   parseImageLimits,
+  parseOsReleaseVersion,
   prepareVibeRequest,
   resolveApiKey,
   sanitizeHeaders,
@@ -94,8 +95,33 @@ test("the attribution block's version can be pinned to an older CLI", () => {
 test("hostFacts reports the runtime's OS, architecture, and release", () => {
   const facts = hostFacts();
   assert.equal(facts.os, process.platform === "win32" ? "windows" : process.platform);
-  assert.equal(facts.arch, process.arch.toLowerCase());
-  assert.equal(facts.os_version, os.release());
+  assert.equal(
+    facts.arch,
+    typeof os.machine === "function"
+      ? os.machine().toLowerCase()
+      : process.arch.toLowerCase()
+  );
+  if (process.platform === "linux") {
+    assert.ok(facts.os_version);
+  } else {
+    assert.equal(facts.os_version, os.release());
+  }
+});
+
+test("parseOsReleaseVersion prefers VERSION_ID, falls back to VERSION, and handles quotes", () => {
+  assert.equal(
+    parseOsReleaseVersion('# comment\nNAME="Debian"\nVERSION_ID="13"\nVERSION="13 (trixie)"\n'),
+    "13"
+  );
+  assert.equal(
+    parseOsReleaseVersion("VERSION='24.04 LTS'\n"),
+    "24.04 LTS"
+  );
+  assert.equal(
+    parseOsReleaseVersion('VERSION_ID="13\\"beta"\n'),
+    '13"beta'
+  );
+  assert.equal(parseOsReleaseVersion('NAME="Arch Linux"\n'), null);
 });
 
 test("the block reports a caller-chosen session id", () => {
