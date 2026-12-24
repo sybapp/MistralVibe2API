@@ -10,7 +10,9 @@
  *   MISTRAL_API_KEY      your Vibe API key          (or VIBE_API_KEY)
  *   ALLOW_CLIENT_KEY     1 = honor the client's own bearer token
  *   MISTRAL_UPSTREAM_BASE  override the upstream      (default https://api.mistral.ai/v1)
- *   VIBE_USER_AGENT      override the impersonated User-Agent
+ *   VIBE_USER_AGENT      override the chat/API User-Agent (default mistral-client-python/Mistral-Vibe/<version>)
+ *   VIBE_PLATFORM_USER_AGENT  override the platform httpx2 User-Agent (default python-httpx2/2.16.0)
+ *   VIBE_CLI_VERSION     override reported CLI version, or "auto"/"latest" to track upstream
  *   VIBE_EXTRA_HEADERS   JSON object of extra upstream headers
  *   MODEL_MAP            JSON object of model aliases, e.g. {"devstral":"devstral-small-latest"}
  *   QUIET                1 = silence the request log
@@ -31,9 +33,11 @@ import {
 } from "./anthropic.mjs";
 import {
   accumulateUsage,
+  createVibeVersionResolver,
   emptyUsageRecord,
   extractUsage,
   fetchBilling,
+  isAutoVibeVersion,
   loadConfig,
   mapModel,
   MODEL_PRICES,
@@ -182,9 +186,8 @@ async function handleModels(req, res, config) {
     const upstream = await fetch(`${config.upstreamBase}/models`, {
       headers: sanitizeHeaders(null, {
         apiKey,
-        userAgent: config.userAgent,
-        version: config.vibeVersion,
-        method: "GET",
+        platformUserAgent: config.platformUserAgent,
+        platform: true,
         extraHeaders: config.extraHeaders,
       }),
     });
@@ -206,7 +209,13 @@ async function handleModels(req, res, config) {
   }
 }
 
-async function handleChatCompletions(req, res, config, stats) {
+function resolveChatUserAgent(config) {
+  if (config.customUserAgent) return config.customUserAgent;
+  if (isAutoVibeVersion(config.vibeVersion)) return undefined;
+  return config.userAgent || undefined;
+}
+
+async function handleChatCompletions(req, res, config, stats, versionResolver) {
   const apiKey = resolveApiKey(req.headers, config);
   if (!apiKey) return sendOpenAIError(res, 401, "missing API key: set MISTRAL_API_KEY or send Authorization");
 
@@ -214,12 +223,13 @@ async function handleChatCompletions(req, res, config, stats) {
   if (!body.model) return sendOpenAIError(res, 400, "missing model");
   body.model = mapModel(body.model, config.modelMap);
 
+  const version = versionResolver ? versionResolver.resolve() : config.vibeVersion;
   let prepared;
   let payload;
   try {
     prepared = prepareVibeRequest(body, {
       attribution: config.attribution,
-      version: config.vibeVersion,
+      version,
       sessionId: config.vibeSessionId,
       maxImages: config.maxImages,
       imageLimitOverrides: config.imageLimitOverrides,
@@ -232,8 +242,8 @@ async function handleChatCompletions(req, res, config, stats) {
     method: "POST",
     headers: sanitizeHeaders(req.headers, {
       apiKey,
-      userAgent: config.userAgent,
-      version: config.vibeVersion,
+      userAgent: resolveChatUserAgent(config),
+      version,
       method: "POST",
       affinityId: prepared?.metadata?.session_id,
       extraHeaders: config.extraHeaders,
@@ -260,7 +270,7 @@ async function handleChatCompletions(req, res, config, stats) {
   return pipeUpstream(res, upstream, stats, body.model);
 }
 
-async function handleAnthropicMessages(req, res, config, stats) {
+async function handleAnthropicMessages(req, res, config, stats, versionResolver) {
   const apiKey = resolveApiKey(req.headers, config);
   if (!apiKey) {
     return sendAnthropicError(res, 401, "authentication_error", "missing API key: set MISTRAL_API_KEY");
@@ -271,9 +281,10 @@ async function handleAnthropicMessages(req, res, config, stats) {
 
   const openAI = anthropicRequestToOpenAI(body);
   openAI.model = mapModel(openAI.model, config.modelMap);
+  const version = versionResolver ? versionResolver.resolve() : config.vibeVersion;
   const prepared = prepareVibeRequest(openAI, {
     attribution: config.attribution,
-    version: config.vibeVersion,
+    version,
     sessionId: config.vibeSessionId,
     maxImages: config.maxImages,
     imageLimitOverrides: config.imageLimitOverrides,
@@ -284,8 +295,8 @@ async function handleAnthropicMessages(req, res, config, stats) {
     method: "POST",
     headers: sanitizeHeaders(req.headers, {
       apiKey,
-      userAgent: config.userAgent,
-      version: config.vibeVersion,
+      userAgent: resolveChatUserAgent(config),
+      version,
       method: "POST",
       affinityId: prepared?.metadata?.session_id,
       extraHeaders: config.extraHeaders,
@@ -362,6 +373,9 @@ function handleCountTokens(req, res, body) {
 
 export function createProxyServer(config) {
   const stats = createStats();
+  const versionResolver = createVibeVersionResolver({
+    version: config.vibeVersion,
+  });
   const server = http.createServer(async (req, res) => {
     const started = Date.now();
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -399,11 +413,11 @@ export function createProxyServer(config) {
         return log(res.statusCode);
       }
       if (req.method === "POST" && path === "/v1/chat/completions") {
-        await handleChatCompletions(req, res, config, stats);
+        await handleChatCompletions(req, res, config, stats, versionResolver);
         return log(res.statusCode);
       }
       if (req.method === "POST" && path === "/v1/messages") {
-        await handleAnthropicMessages(req, res, config, stats);
+        await handleAnthropicMessages(req, res, config, stats, versionResolver);
         return log(res.statusCode);
       }
       if (req.method === "POST" && path === "/v1/messages/count_tokens") {

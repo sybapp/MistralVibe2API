@@ -4,9 +4,9 @@
  * Turns a Mistral Vibe API key into a provider every agent can use. Each
  * request is forwarded to Mistral's official Vibe endpoint
  * (https://api.mistral.ai/v1/chat/completions) with the fingerprint of the
- * Vibe CLI itself: the same bearer key and the same User-Agent as the
- * mistralai Python SDK the CLI ships, with every header that could name the
- * calling harness stripped.
+ * Vibe CLI itself: `mistral-client-python/Mistral-Vibe/<version>` on chat and
+ * single-model requests, `python-httpx2/2.16.0` on platform GET endpoints,
+ * with every header that could name the calling harness stripped.
  *
  * Every account's key is typed — Vibe key or API key — at login and, for
  * accounts that predate the typing, on first use: the type is written back
@@ -46,6 +46,7 @@ function resolveOptions(options = {}) {
     upstreamBase: (options.upstreamBase ?? UPSTREAM_BASE).replace(/\/+$/, ""),
     consoleBase: (options.consoleBase ?? DEFAULT_CONSOLE_BASE).replace(/\/+$/, ""),
     userAgent: options.userAgent,
+    platformUserAgent: options.platformUserAgent,
     extraHeaders: options.extraHeaders,
     usageUrl: options.usageUrl,
     // The CLI release the attribution block reports. Defaults to
@@ -271,12 +272,17 @@ const MistralVibePlugin = async (input, options = {}) => {
           apiKey,
           async fetch(input, init) {
             const url = input instanceof Request ? input.url : String(input);
+            const pathname = new URL(url).pathname.replace(/\/+$/, "");
             let body = init?.body;
             const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+            const methodUpper = method.toUpperCase();
             const resolvedVersion = versionResolver.resolve();
             let prepared;
-            if (method.toUpperCase() === "POST" && new URL(url).pathname.replace(/\/+$/, "").endsWith("/chat/completions")) {
+            if (methodUpper === "POST" && pathname.endsWith("/chat/completions")) {
               if (body === undefined && input instanceof Request) body = await input.clone().text();
+              if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
+                body = new TextDecoder().decode(body);
+              }
               if (typeof body === "string") {
                 prepared = prepareVibeRequest(JSON.parse(body), {
                   attribution: opts.attribution,
@@ -288,11 +294,21 @@ const MistralVibePlugin = async (input, options = {}) => {
                 body = JSON.stringify(prepared);
               }
             }
+            // In mistral-vibe 3.2.9, GET /v1/models (list), /v1/model-catalog,
+            // and /v1/billing/* share the httpx2 platform client; single-model
+            // GET /v1/models/<id> uses MistralCatalogueFetcher's Vibe UA.
+            const isPlatform =
+              methodUpper === "GET" &&
+              (pathname.endsWith("/models") ||
+                pathname.endsWith("/model-catalog") ||
+                pathname.includes("/billing/"));
             const headers = sanitizeHeaders(init?.headers ?? (input instanceof Request ? input.headers : undefined), {
               apiKey,
               userAgent: opts.userAgent,
+              platformUserAgent: opts.platformUserAgent,
               version: resolvedVersion,
-              method,
+              method: methodUpper,
+              platform: isPlatform,
               affinityId: prepared?.metadata?.session_id,
               extraHeaders: opts.extraHeaders,
               body,
@@ -315,7 +331,7 @@ const MistralVibePlugin = async (input, options = {}) => {
             const response = await fetch(opts.usageUrl, {
               headers: sanitizeHeaders(null, {
                 apiKey: auth.key,
-                userAgent: opts.userAgent,
+                platformUserAgent: opts.platformUserAgent,
                 extraHeaders: opts.extraHeaders,
                 platform: true,
               }),
@@ -369,19 +385,12 @@ const MistralVibePlugin = async (input, options = {}) => {
         if (auth?.type !== "api") return provider.models;
         const platformHeaders = sanitizeHeaders(null, {
           apiKey: auth.key,
-          userAgent: opts.userAgent,
+          platformUserAgent: opts.platformUserAgent,
           extraHeaders: opts.extraHeaders,
           platform: true,
         });
-        const modelsHeaders = sanitizeHeaders(null, {
-          apiKey: auth.key,
-          userAgent: opts.userAgent,
-          version: versionResolver.resolve(),
-          method: "GET",
-          extraHeaders: opts.extraHeaders,
-        });
-        // The Vibe-surface catalog first: it is what the CLI itself reads, so
-        // it names the models (and aliases) the Vibe allowance is served on.
+        // Both /v1/model-catalog and GET /v1/models (list) go through
+        // ModelCatalogClient's httpx2 client in mistral-vibe 3.2.9.
         try {
           const catalog = await fetch(
             `${opts.upstreamBase}/model-catalog?surface=vibe-code`,
@@ -396,7 +405,7 @@ const MistralVibePlugin = async (input, options = {}) => {
           // fall through to /v1/models
         }
         try {
-          const response = await fetch(`${opts.upstreamBase}/models`, { headers: modelsHeaders });
+          const response = await fetch(`${opts.upstreamBase}/models`, { headers: platformHeaders });
           if (!response.ok) return provider.models;
           const data = await response.json();
           const merged = openAIModelsFromUpstream(data, provider.models);
