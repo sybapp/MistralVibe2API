@@ -34,6 +34,7 @@ import {
   prepareVibeRequest,
   sanitizeHeaders,
   UPSTREAM_BASE,
+  VIBE_CLI_VERSION,
   vibeCatalogFromUpstream,
 } from "./src/core.mjs";
 
@@ -47,13 +48,14 @@ function resolveOptions(options = {}) {
     userAgent: options.userAgent,
     extraHeaders: options.extraHeaders,
     usageUrl: options.usageUrl,
-    // The CLI release the attribution block reports. When unset (or "auto" /
-    // "latest"), the plugin tracks the latest stable mistral-vibe release in
-    // the background and falls back to VIBE_CLI_VERSION offline. Pin a specific
-    // version string to look like that release.
+    // The CLI release the attribution block reports. Defaults to
+    // VIBE_CLI_VERSION (no network). Set a custom version string (e.g. "3.2.8")
+    // to override it, or "auto" / "latest" to track upstream releases.
     vibeVersion: isAutoVibeVersion(options.vibeVersion)
-      ? null
-      : String(options.vibeVersion).trim(),
+      ? "auto"
+      : typeof options.vibeVersion === "string" && options.vibeVersion.trim()
+        ? options.vibeVersion.trim()
+        : VIBE_CLI_VERSION,
     autoVersion: options.autoVersion === undefined ? true : Boolean(options.autoVersion),
     // The session the attribution block names; default: a UUID derived per
     // conversation, in the shape `vibe --session-id` takes.
