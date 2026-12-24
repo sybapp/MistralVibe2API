@@ -55,6 +55,7 @@ test("loader returns a fetch that rewrites the request fingerprint", async () =>
   try {
     const hooks = await plugin.server({ client: mockClient }, {
       upstreamBase: `http://127.0.0.1:${upstream.address().port}/v1`,
+      autoVersion: false,
     });
     const loaded = await hooks.auth.loader(async () => ({ type: "api", key: "vibe-key" }));
     assert.equal(loaded.baseURL, `http://127.0.0.1:${upstream.address().port}/v1`);
@@ -828,6 +829,7 @@ test("provider.models merges the upstream list, falling back on failure", async 
   try {
     const hooks = await plugin.server({ client: mockClient }, {
       upstreamBase: `http://127.0.0.1:${upstream.address().port}/v1`,
+      autoVersion: false,
     });
     const providerModels = await hooks.provider.models(
       { models: { "mistral-medium-latest": { name: "Static" } } },
@@ -873,6 +875,7 @@ test("provider.models prefers the Vibe-surface catalog", async () => {
   try {
     const hooks = await plugin.server({ client: mockClient }, {
       upstreamBase: `http://127.0.0.1:${upstream.address().port}/v1`,
+      autoVersion: false,
     });
     const models = await hooks.provider.models(
       { models: {} },
@@ -903,6 +906,7 @@ test("provider.models falls back to /v1/models when the catalog 404s", async () 
   try {
     const hooks = await plugin.server({ client: mockClient }, {
       upstreamBase: `http://127.0.0.1:${upstream.address().port}/v1`,
+      autoVersion: false,
     });
     const models = await hooks.provider.models(
       { models: { "mistral-medium-latest": { name: "Static" } } },
