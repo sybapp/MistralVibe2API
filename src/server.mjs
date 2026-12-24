@@ -183,6 +183,8 @@ async function handleModels(req, res, config) {
       headers: sanitizeHeaders(null, {
         apiKey,
         userAgent: config.userAgent,
+        version: config.vibeVersion,
+        method: "GET",
         extraHeaders: config.extraHeaders,
       }),
     });
@@ -212,17 +214,17 @@ async function handleChatCompletions(req, res, config, stats) {
   if (!body.model) return sendOpenAIError(res, 400, "missing model");
   body.model = mapModel(body.model, config.modelMap);
 
+  let prepared;
   let payload;
   try {
-    payload = JSON.stringify(
-      prepareVibeRequest(body, {
-        attribution: config.attribution,
-        version: config.vibeVersion,
-        sessionId: config.vibeSessionId,
-        maxImages: config.maxImages,
-        imageLimitOverrides: config.imageLimitOverrides,
-      })
-    );
+    prepared = prepareVibeRequest(body, {
+      attribution: config.attribution,
+      version: config.vibeVersion,
+      sessionId: config.vibeSessionId,
+      maxImages: config.maxImages,
+      imageLimitOverrides: config.imageLimitOverrides,
+    });
+    payload = JSON.stringify(prepared);
   } catch (error) {
     return sendOpenAIError(res, 400, error.message);
   }
@@ -231,6 +233,9 @@ async function handleChatCompletions(req, res, config, stats) {
     headers: sanitizeHeaders(req.headers, {
       apiKey,
       userAgent: config.userAgent,
+      version: config.vibeVersion,
+      method: "POST",
+      affinityId: prepared?.metadata?.session_id,
       extraHeaders: config.extraHeaders,
       body: payload,
     }),
@@ -266,21 +271,23 @@ async function handleAnthropicMessages(req, res, config, stats) {
 
   const openAI = anthropicRequestToOpenAI(body);
   openAI.model = mapModel(openAI.model, config.modelMap);
-  const payload = JSON.stringify(
-    prepareVibeRequest(openAI, {
-      attribution: config.attribution,
-      version: config.vibeVersion,
-      sessionId: config.vibeSessionId,
-      maxImages: config.maxImages,
-      imageLimitOverrides: config.imageLimitOverrides,
-    })
-  );
+  const prepared = prepareVibeRequest(openAI, {
+    attribution: config.attribution,
+    version: config.vibeVersion,
+    sessionId: config.vibeSessionId,
+    maxImages: config.maxImages,
+    imageLimitOverrides: config.imageLimitOverrides,
+  });
+  const payload = JSON.stringify(prepared);
 
   const upstream = await fetch(`${config.upstreamBase}/chat/completions`, {
     method: "POST",
     headers: sanitizeHeaders(req.headers, {
       apiKey,
       userAgent: config.userAgent,
+      version: config.vibeVersion,
+      method: "POST",
+      affinityId: prepared?.metadata?.session_id,
       extraHeaders: config.extraHeaders,
       body: payload,
     }),
