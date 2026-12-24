@@ -21,9 +21,11 @@
 
 import {
   budgetToWindows,
+  createVibeVersionResolver,
   DEFAULT_CONSOLE_BASE,
   fetchBilling,
   identifyKey,
+  isAutoVibeVersion,
   loadConfig,
   MODELS,
   openAIModelsFromUpstream,
@@ -32,7 +34,6 @@ import {
   prepareVibeRequest,
   sanitizeHeaders,
   UPSTREAM_BASE,
-  VIBE_CLI_VERSION,
   vibeCatalogFromUpstream,
 } from "./src/core.mjs";
 
@@ -46,11 +47,14 @@ function resolveOptions(options = {}) {
     userAgent: options.userAgent,
     extraHeaders: options.extraHeaders,
     usageUrl: options.usageUrl,
-    // The CLI release the attribution block reports. The block is the billing
-    // switch (measured 2026-12); its `version`/`agent_version`/`client_version`
-    // name the CLI that sent it, so they track the CLI release. Pin an older
-    // one to look like an older CLI.
-    vibeVersion: options.vibeVersion ?? VIBE_CLI_VERSION,
+    // The CLI release the attribution block reports. When unset (or "auto" /
+    // "latest"), the plugin tracks the latest stable mistral-vibe release in
+    // the background and falls back to VIBE_CLI_VERSION offline. Pin a specific
+    // version string to look like that release.
+    vibeVersion: isAutoVibeVersion(options.vibeVersion)
+      ? null
+      : String(options.vibeVersion).trim(),
+    autoVersion: options.autoVersion === undefined ? true : Boolean(options.autoVersion),
     // The session the attribution block names; default: a UUID derived per
     // conversation, in the shape `vibe --session-id` takes.
     vibeSessionId: options.vibeSessionId ?? null,
@@ -83,6 +87,13 @@ function resolveOptions(options = {}) {
 const MistralVibePlugin = async (input, options = {}) => {
   const opts = resolveOptions(options);
   const client = input?.client;
+  const versionResolver = createVibeVersionResolver({
+    version: opts.vibeVersion,
+    autoVersion: opts.autoVersion,
+  });
+  if (!versionResolver.pinned && opts.autoVersion) {
+    versionResolver.refresh().catch(() => {});
+  }
 
   /**
    * Whether the image cap is on, read the way magpie hands its switches over:
@@ -266,7 +277,7 @@ const MistralVibePlugin = async (input, options = {}) => {
                 body = JSON.stringify(
                   prepareVibeRequest(JSON.parse(body), {
                     attribution: opts.attribution,
-                    version: opts.vibeVersion,
+                    version: versionResolver.resolve(),
                     sessionId: opts.vibeSessionId,
                     maxImages: maxImagesNow(),
                     imageLimitOverrides: imageLimitOverridesNow(),

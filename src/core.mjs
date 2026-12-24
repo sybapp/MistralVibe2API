@@ -48,6 +48,135 @@ export const VIBE_SDK_USER_AGENT = "speakeasy-sdk/python 3.5.0 2.935.1 1.0.0 mis
  */
 export const VIBE_CLI_VERSION = "3.2.9";
 
+const STABLE_VERSION_RE = /^\d+\.\d+\.\d+$/;
+const GITHUB_RELEASE_LATEST_URL =
+  "https://github.com/mistralai/mistral-vibe/releases/latest";
+const PYPI_MISTRAL_VIBE_URL = "https://pypi.org/pypi/mistral-vibe/json";
+
+/** True when a configured vibeVersion means "track the latest upstream release". */
+export function isAutoVibeVersion(value) {
+  if (value === undefined || value === null || value === "") return true;
+  const normalized = String(value).trim().toLowerCase();
+  return normalized === "" || normalized === "auto" || normalized === "latest";
+}
+
+async function fetchWithTimeout(url, options, fetchImpl, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+  try {
+    return await fetchImpl(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Fetch the latest stable mistral-vibe release version.
+ * Uses the GitHub /releases/latest redirect first (tiny response, no API rate
+ * limit), then falls back to PyPI JSON. Returns null on failure.
+ */
+export async function fetchLatestVibeVersion({
+  fetchImpl = fetch,
+  timeoutMs = 5000,
+} = {}) {
+  try {
+    const res = await fetchWithTimeout(
+      GITHUB_RELEASE_LATEST_URL,
+      { method: "GET", redirect: "manual" },
+      fetchImpl,
+      timeoutMs
+    );
+    const location = res.headers?.get?.("location") ?? "";
+    res.body?.cancel?.().catch?.(() => {});
+    const match = location.match(/\/releases\/tag\/v?(\d+\.\d+\.\d+)\/?$/);
+    if (match && STABLE_VERSION_RE.test(match[1])) {
+      return match[1];
+    }
+  } catch {
+    // fall through to PyPI
+  }
+
+  try {
+    const res = await fetchWithTimeout(
+      PYPI_MISTRAL_VIBE_URL,
+      { method: "GET", headers: { accept: "application/json" } },
+      fetchImpl,
+      timeoutMs
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    const version = typeof data?.info?.version === "string"
+      ? data.info.version.trim()
+      : "";
+    return STABLE_VERSION_RE.test(version) ? version : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve the CLI version to report in the attribution block.
+ * - Explicit `version` (other than "auto"/"latest"/empty): pinned, no network.
+ * - Auto mode: returns the cached latest version synchronously (starting from
+ *   `fallback`) and refreshes in the background when stale without blocking.
+ */
+export function createVibeVersionResolver({
+  version,
+  fallback = VIBE_CLI_VERSION,
+  autoVersion = true,
+  ttlMs = 6 * 60 * 60 * 1000,
+  retryMs = 10 * 60 * 1000,
+  fetchVersion = fetchLatestVibeVersion,
+  now = () => Date.now(),
+} = {}) {
+  if (!isAutoVibeVersion(version)) {
+    const pinned = String(version).trim();
+    return {
+      pinned: true,
+      resolve: () => pinned,
+      refresh: () => Promise.resolve(pinned),
+    };
+  }
+
+  let current = fallback;
+  let expiresAt = 0;
+  let inflight = null;
+
+  function refresh() {
+    if (!autoVersion) return Promise.resolve(current);
+    if (inflight) return inflight;
+    inflight = (async () => {
+      try {
+        const fetched = await fetchVersion();
+        if (typeof fetched === "string" && STABLE_VERSION_RE.test(fetched)) {
+          current = fetched;
+          expiresAt = now() + ttlMs;
+        } else {
+          expiresAt = now() + retryMs;
+        }
+      } catch {
+        expiresAt = now() + retryMs;
+      } finally {
+        inflight = null;
+      }
+      return current;
+    })();
+    return inflight;
+  }
+
+  return {
+    pinned: false,
+    resolve() {
+      if (autoVersion && now() >= expiresAt) {
+        refresh().catch(() => {});
+      }
+      return current;
+    },
+    refresh,
+  };
+}
+
 /**
  * The only headers forwarded from the client. Everything else the agent sent
  * (user-agent, x-stainless-*, origin, referer, x-api-key, anthropic-*, …) is
@@ -141,6 +270,7 @@ const LINUX_ARCH_MAP = {
 };
 
 let cachedLinuxOsVersion;
+let cachedMacOsVersion;
 
 function unquoteOsReleaseValue(raw) {
   const value = raw.trim();
@@ -185,10 +315,33 @@ function readLinuxOsVersion() {
   return found;
 }
 
+export function parseMacProductVersion(text) {
+  const match = String(text).match(
+    /<key>\s*ProductVersion\s*<\/key>\s*<string>\s*([^<\s]+)\s*<\/string>/
+  );
+  return match ? match[1] : null;
+}
+
+function readMacOsVersion() {
+  if (cachedMacOsVersion !== undefined) return cachedMacOsVersion;
+  let found = null;
+  try {
+    found = parseMacProductVersion(
+      readFileSync("/System/Library/CoreServices/SystemVersion.plist", "utf8")
+    );
+  } catch {
+    found = null;
+  }
+  cachedMacOsVersion = found;
+  return found;
+}
+
 /**
  * Match vibe/utils/platform.py's host facts: os.machine() aligns with
- * Python's platform.machine().lower() (e.g. aarch64/x86_64 on Linux), and
- * Linux os_version prefers /etc/os-release VERSION_ID/VERSION before release().
+ * Python's platform.machine().lower() (e.g. aarch64/x86_64 on Linux,
+ * arm64/x86_64 on macOS), Linux os_version prefers /etc/os-release
+ * VERSION_ID/VERSION, and macOS os_version prefers ProductVersion from
+ * SystemVersion.plist before falling back to os.release().
  */
 export function hostFacts() {
   const facts = {};
@@ -204,7 +357,11 @@ export function hostFacts() {
     facts.arch = platform === "linux" ? (LINUX_ARCH_MAP[arch] ?? arch) : arch;
   }
   const version =
-    platform === "linux" ? (readLinuxOsVersion() || release()) : release();
+    platform === "linux"
+      ? readLinuxOsVersion() || release()
+      : platform === "darwin"
+        ? readMacOsVersion() || release()
+        : release();
   if (version) facts.os_version = version;
   return facts;
 }

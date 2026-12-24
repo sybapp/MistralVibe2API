@@ -5,9 +5,12 @@ import { test } from "node:test";
 
 import {
   capRequestImages,
+  createVibeVersionResolver,
   droppedImageNote,
+  fetchLatestVibeVersion,
   hostFacts,
   imageLimitFor,
+  isAutoVibeVersion,
   isStreamBody,
   loadConfig,
   mapModel,
@@ -15,6 +18,7 @@ import {
   MODELS,
   openAIModelsFromUpstream,
   parseImageLimits,
+  parseMacProductVersion,
   parseOsReleaseVersion,
   prepareVibeRequest,
   resolveApiKey,
@@ -101,11 +105,106 @@ test("hostFacts reports the runtime's OS, architecture, and release", () => {
       ? os.machine().toLowerCase()
       : process.arch.toLowerCase()
   );
-  if (process.platform === "linux") {
+  if (process.platform === "linux" || process.platform === "darwin") {
     assert.ok(facts.os_version);
   } else {
     assert.equal(facts.os_version, os.release());
   }
+});
+
+test("parseMacProductVersion reads ProductVersion from SystemVersion.plist", () => {
+  const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>ProductName</key>
+  <string>macOS</string>
+  <key>ProductVersion</key>
+  <string>15.4.1</string>
+</dict>
+</plist>`;
+  assert.equal(parseMacProductVersion(plist), "15.4.1");
+  assert.equal(parseMacProductVersion("<dict></dict>"), null);
+});
+
+test("isAutoVibeVersion identifies empty, auto, and latest values", () => {
+  assert.equal(isAutoVibeVersion(undefined), true);
+  assert.equal(isAutoVibeVersion(null), true);
+  assert.equal(isAutoVibeVersion(""), true);
+  assert.equal(isAutoVibeVersion("auto"), true);
+  assert.equal(isAutoVibeVersion("LATEST"), true);
+  assert.equal(isAutoVibeVersion("3.2.9"), false);
+});
+
+test("fetchLatestVibeVersion reads GitHub redirect and falls back to PyPI", async () => {
+  const fromGithub = await fetchLatestVibeVersion({
+    fetchImpl: async () => ({
+      status: 302,
+      headers: new Headers({
+        location: "https://github.com/mistralai/mistral-vibe/releases/tag/v3.3.0",
+      }),
+    }),
+  });
+  assert.equal(fromGithub, "3.3.0");
+
+  const calls = [];
+  const fromPypi = await fetchLatestVibeVersion({
+    fetchImpl: async (url) => {
+      calls.push(url);
+      if (url.includes("github.com")) throw new Error("network down");
+      return {
+        ok: true,
+        json: async () => ({ info: { version: "3.3.1" } }),
+      };
+    },
+  });
+  assert.equal(fromPypi, "3.3.1");
+  assert.equal(calls.length, 2);
+
+  const failed = await fetchLatestVibeVersion({
+    fetchImpl: async () => {
+      throw new Error("offline");
+    },
+  });
+  assert.equal(failed, null);
+});
+
+test("createVibeVersionResolver respects pins and caches auto-fetched versions", async () => {
+  let fetches = 0;
+  const pinned = createVibeVersionResolver({
+    version: "3.2.4",
+    fetchVersion: async () => {
+      fetches++;
+      return "3.3.0";
+    },
+  });
+  assert.equal(pinned.pinned, true);
+  assert.equal(pinned.resolve(), "3.2.4");
+  assert.equal(await pinned.refresh(), "3.2.4");
+  assert.equal(fetches, 0);
+
+  let clock = 1_000;
+  let remote = "3.3.0";
+  const auto = createVibeVersionResolver({
+    fallback: "3.2.0",
+    ttlMs: 1_000,
+    retryMs: 500,
+    now: () => clock,
+    fetchVersion: async () => {
+      fetches++;
+      return remote;
+    },
+  });
+  assert.equal(auto.pinned, false);
+  assert.equal(auto.resolve(), "3.2.0"); // returns fallback synchronously, refreshes in bg
+  await auto.refresh();
+  assert.equal(fetches, 1);
+  assert.equal(auto.resolve(), "3.3.0"); // cached inside TTL
+  assert.equal(fetches, 1);
+  clock += 1_500;
+  remote = "3.3.2";
+  await auto.refresh();
+  assert.equal(auto.resolve(), "3.3.2");
+  assert.equal(fetches, 2);
 });
 
 test("parseOsReleaseVersion prefers VERSION_ID, falls back to VERSION, and handles quotes", () => {
