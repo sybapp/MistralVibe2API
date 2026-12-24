@@ -4,7 +4,13 @@ import { test } from "node:test";
 import http from "node:http";
 
 import { createProxyServer } from "../src/server.mjs";
-import { loadConfig, VIBE_CLI_VERSION, VIBE_SDK_USER_AGENT } from "../src/core.mjs";
+import {
+  loadConfig,
+  VIBE_ACCEPT_ENCODING,
+  VIBE_CLI_VERSION,
+  VIBE_HTTPX_USER_AGENT,
+  VIBE_SDK_USER_AGENT,
+} from "../src/core.mjs";
 import { listenLocal } from "./listen.mjs";
 import { createMockServer, stopServer } from "./mock-server.mjs";
 
@@ -176,7 +182,7 @@ test("POST /v1/chat/completions passes non-streaming replies through", async () 
     assert.equal(sent.metadata.call_source, "vibe_code");
     assert.equal(sent.metadata.session, "keep");
     assert.equal(sent.metadata.host_kind, "local", "the attribution rides along");
-    // the block names the CLI release it copies (v3.2.4 as of this release)
+    // the block names the CLI release it copies (v3.2.9)
     assert.equal(sent.metadata.version, VIBE_CLI_VERSION);
     assert.equal(sent.metadata.agent_version, VIBE_CLI_VERSION);
     assert.equal(sent.metadata.client_version, VIBE_CLI_VERSION);
@@ -347,8 +353,9 @@ test("GET /v1/models proxies the upstream list", async () => {
     assert.equal(res.status, 200);
     const json = await res.json();
     assert.equal(json.data[0].id, "mistral-medium-latest");
-    assert.equal(upstream.received[0].headers["user-agent"], VIBE_SDK_USER_AGENT);
+    assert.equal(upstream.received[0].headers["user-agent"], VIBE_HTTPX_USER_AGENT);
     assert.equal(upstream.received[0].headers["accept"], "*/*");
+    assert.equal(upstream.received[0].headers["accept-encoding"], VIBE_ACCEPT_ENCODING);
     assert.equal(upstream.received[0].headers["content-type"], undefined);
   } finally {
     await stopServer(proxy.server);
@@ -532,9 +539,17 @@ test("GET /usage reports local stats plus the live billing read", async () => {
     assert.equal(json.local.total.cost_known, true);
     assert.ok(json.local.total.cost_usd > 0);
     assert.ok(json.local.by_model["deepseek-v4-1-flash-1017"]);
-    // billing read flows through the same upstream
+    // billing read flows through the same upstream with the httpx2 platform fingerprint
     assert.equal(json.billing.subscription.plan_name, "INDIVIDUAL");
     assert.equal(json.billing.budget.vibe_budget.initial_budget, 300);
+    for (const billingPath of ["/v1/billing/subscription", "/v1/billing/budget"]) {
+      const seen = upstream.received.find((r) => r.url === billingPath);
+      assert.ok(seen, `${billingPath} was called`);
+      assert.equal(seen.headers["user-agent"], VIBE_HTTPX_USER_AGENT);
+      assert.equal(seen.headers["accept"], "*/*");
+      assert.equal(seen.headers["accept-encoding"], VIBE_ACCEPT_ENCODING);
+      assert.equal(seen.headers["content-type"], undefined);
+    }
   } finally {
     await stopServer(proxy.server);
     await stopServer(upstream.server);

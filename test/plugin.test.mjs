@@ -115,9 +115,24 @@ test("loader returns a fetch that rewrites the request fingerprint", async () =>
     assert.deepEqual(JSON.parse(seen[1].body).messages, [{ role: "assistant", content: null, tool_calls: [] }]);
     assert.equal((await loaded.fetch(`${loaded.baseURL}/models`)).status, 200);
     assert.equal(seen[2].body, "");
-    assert.equal(seen[2].headers["user-agent"], VIBE_SDK_USER_AGENT);
+    assert.equal(seen[2].headers["user-agent"], VIBE_HTTPX_USER_AGENT);
     assert.equal(seen[2].headers.accept, "*/*");
     assert.equal(seen[2].headers["content-type"], undefined);
+
+    assert.equal((await loaded.fetch(`${loaded.baseURL}/models/mistral-large-4-0`)).status, 200);
+    assert.equal(seen[3].headers["user-agent"], VIBE_SDK_USER_AGENT);
+    assert.equal(seen[3].headers.accept, "*/*");
+    assert.equal(seen[3].headers["content-type"], undefined);
+
+    const typedBody = new TextEncoder().encode(
+      JSON.stringify({ model: "mistral-large-4-0", messages: [{ role: "user", content: "bytes" }] })
+    );
+    assert.equal(
+      (await loaded.fetch(`${loaded.baseURL}/chat/completions`, { method: "POST", body: typedBody })).status,
+      200
+    );
+    assert.equal(JSON.parse(seen[4].body).metadata.call_source, "vibe_code");
+    assert.equal(seen[4].headers["x-affinity"], JSON.parse(seen[4].body).metadata.session_id);
   } finally {
     await stopServer(upstream);
   }

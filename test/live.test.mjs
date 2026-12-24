@@ -30,7 +30,9 @@ import {
   prepareVibeRequest,
   sanitizeHeaders,
   UPSTREAM_BASE,
+  VIBE_ACCEPT_ENCODING,
   VIBE_CLI_VERSION,
+  VIBE_HTTPX_USER_AGENT,
   VIBE_SDK_USER_AGENT,
 } from "../src/core.mjs";
 import { splitDeltaContent } from "../src/anthropic.mjs";
@@ -60,7 +62,7 @@ let setupCache = null;
  */
 async function ensureSetup() {
   if (setupCache) return setupCache;
-  const headers_ = headers();
+  const platformHeaders = sanitizeHeaders(null, { apiKey: API_KEY, platform: true });
   const ids = new Set();
   // The Vibe-surface catalog is the authoritative list for the surface the
   // proxy forwards to, while /v1/models is the wider API list; a model can
@@ -71,7 +73,7 @@ async function ensureSetup() {
     ["/models", (data) => (data.data ?? []).map((m) => m?.id)],
   ]) {
     try {
-      const response = await fetch(`${BASE}${path}`, { headers: headers_ });
+      const response = await fetch(`${BASE}${path}`, { headers: platformHeaders });
       if (response.ok) {
         const data = await response.json();
         for (const id of read(data)) if (typeof id === "string") ids.add(id);
@@ -108,15 +110,15 @@ async function ensureSetup() {
   return setupCache;
 }
 
-function headers(body) {
-  return sanitizeHeaders(null, { apiKey: API_KEY, body });
+function headers(body, opts = {}) {
+  return sanitizeHeaders(null, { apiKey: API_KEY, body, ...opts });
 }
 
 async function chat(body) {
   const payload = JSON.stringify(body);
   const response = await fetch(`${BASE}/chat/completions`, {
     method: "POST",
-    headers: headers(payload),
+    headers: headers(payload, { affinityId: body?.metadata?.session_id }),
     body: payload,
   });
   const text = await response.text();
@@ -342,18 +344,26 @@ test("the plugin usage hook reports real windows", live, async (t) => {
 test("the Vibe CLI fingerprint is what we send", live, async () => {
   // A wrong User-Agent would still work today, but the whole point of the
   // proxy is the fingerprint: guard it against accidental drift.
-  const streamHeaders = headers('{"stream":true}');
+  const streamHeaders = headers('{"stream":true}', {
+    affinityId: "0f2a4c11-9d17-4f6e-8a11-2c6d3f0c9b44",
+  });
   assert.equal(streamHeaders.get("user-agent"), VIBE_SDK_USER_AGENT);
   assert.equal(streamHeaders.get("accept"), "text/event-stream");
+  assert.equal(streamHeaders.get("accept-encoding"), VIBE_ACCEPT_ENCODING);
+  assert.equal(streamHeaders.get("x-affinity"), "0f2a4c11-9d17-4f6e-8a11-2c6d3f0c9b44");
   assert.equal(streamHeaders.get("authorization"), `Bearer ${API_KEY}`);
   const jsonHeaders = headers('{"stream":false}');
   assert.equal(jsonHeaders.get("accept"), "application/json");
+  const platformHeaders = sanitizeHeaders(null, { apiKey: API_KEY, platform: true });
+  assert.equal(platformHeaders.get("user-agent"), VIBE_HTTPX_USER_AGENT);
+  assert.equal(platformHeaders.get("accept"), "*/*");
+  assert.equal(platformHeaders.has("content-type"), false);
 });
 
 test("a proxied request carries the CLI's own attribution block", live, async () => {
   const { model } = await ensureSetup();
   // The attribution block is what lands the completion in the Vibe request
-  // marts; it must look like the provider request an official CLI v3.2.4
+  // marts; it must look like the provider request an official CLI v3.2.9
   // makes (build_request_metadata -> TelemetryRequestMetadata).
   const prepared = prepareVibeRequest({
     model,
@@ -371,9 +381,11 @@ test("a proxied request carries the CLI's own attribution block", live, async ()
   assert.equal(metadata.host_kind, "local");
   assert.equal(metadata.agent_entrypoint, "cli");
   assert.equal(metadata.client_name, "vibe_cli");
+  assert.equal(metadata.terminal_emulator, "unknown");
+  assert.match(metadata.message_id, /^message-[0-9a-f]{24}$/);
   assert.match(
     metadata.session_id,
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
-    "the block names a session in the UUID shape `vibe --session-id` takes"
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    "the block names a session in the UUIDv4 shape `vibe --session-id` takes"
   );
 });

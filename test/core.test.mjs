@@ -74,7 +74,7 @@ test("prepareVibeRequest rides the full CLI attribution block", () => {
   assert.equal(metadata.host_kind, "local");
   assert.equal(metadata.agent_entrypoint, "cli");
   assert.equal(metadata.client_name, "vibe_cli");
-  // the CLI release the block reports (v3.2.4's __version__)
+  // the CLI release the block reports (v3.2.9's __version__)
   assert.equal(metadata.client_version, VIBE_CLI_VERSION);
   assert.equal(metadata.agent_version, VIBE_CLI_VERSION);
   assert.equal(metadata.version, VIBE_CLI_VERSION);
@@ -543,21 +543,34 @@ test("sanitizeHeaders sets versioned UA, x-affinity, and httpx2 platform headers
 
   const platform = sanitizeHeaders(
     { "content-type": "application/json", accept: "application/json" },
-    { apiKey: "k", platform: true }
+    { apiKey: "k", userAgent: "chat-override/1.0", platform: true }
   );
   assert.equal(platform.get("user-agent"), VIBE_HTTPX_USER_AGENT);
   assert.equal(platform.get("accept"), "application/json");
   assert.equal(platform.has("content-type"), false);
   assert.equal(platform.get("accept-encoding"), VIBE_ACCEPT_ENCODING);
 
-  const platformDefault = sanitizeHeaders(null, { apiKey: "k", platform: true });
-  assert.equal(platformDefault.get("accept"), "*/*");
-  assert.equal(platformDefault.has("content-type"), false);
+  const platformCustom = sanitizeHeaders(null, {
+    apiKey: "k",
+    platform: true,
+    platformUserAgent: "custom-httpx/9.0",
+  });
+  assert.equal(platformCustom.get("user-agent"), "custom-httpx/9.0");
+  assert.equal(platformCustom.get("accept"), "*/*");
+  assert.equal(platformCustom.has("content-type"), false);
 
   const modelsGet = sanitizeHeaders(null, { apiKey: "k", method: "GET", version: "3.2.9" });
   assert.equal(modelsGet.get("user-agent"), vibeUserAgent("3.2.9"));
   assert.equal(modelsGet.get("accept"), "*/*");
   assert.equal(modelsGet.has("content-type"), false);
+
+  const headHeaders = sanitizeHeaders(null, { apiKey: "k", method: "HEAD" });
+  assert.equal(headHeaders.get("accept"), "*/*");
+  assert.equal(headHeaders.has("content-type"), false);
+
+  const deleteHeaders = sanitizeHeaders(null, { apiKey: "k", method: "DELETE" });
+  assert.equal(deleteHeaders.get("accept"), "*/*");
+  assert.equal(deleteHeaders.has("content-type"), false);
 });
 
 test("sanitizeHeaders picks Accept from the body when the client sent none", () => {
@@ -683,10 +696,20 @@ test("loadConfig reads env with sane defaults", () => {
   const config = loadConfig({});
   assert.equal(config.upstreamBase, UPSTREAM_BASE);
   assert.equal(config.userAgent, VIBE_SDK_USER_AGENT);
+  assert.equal(config.customUserAgent, undefined);
+  assert.equal(config.platformUserAgent, undefined);
   assert.equal(config.vibeVersion, VIBE_CLI_VERSION);
   assert.equal(config.vibeSessionId, null);
   assert.equal(config.apiKey, null);
   assert.equal(config.allowClientKey, false);
+
+  const emptyAndAuto = loadConfig({
+    VIBE_USER_AGENT: "",
+    VIBE_CLI_VERSION: "auto",
+  });
+  assert.equal(emptyAndAuto.userAgent, VIBE_SDK_USER_AGENT);
+  assert.equal(emptyAndAuto.customUserAgent, undefined);
+  assert.equal(emptyAndAuto.vibeVersion, "auto");
 
   const custom = loadConfig({
     MISTRAL_API_KEY: "k",

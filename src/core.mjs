@@ -61,7 +61,8 @@ export const VIBE_SDK_USER_AGENT = vibeUserAgent(VIBE_CLI_VERSION);
 
 /**
  * User-Agent sent by `MistralPlatformHTTPClient` (httpx2) on platform GET
- * endpoints such as `/v1/model-catalog`, `/api/vibe/whoami`, and `/v1/billing/*`.
+ * endpoints such as `/v1/model-catalog`, `/v1/models`, `/api/vibe/whoami`,
+ * and `/v1/billing/*`. Bump when upgrading `mistral-vibe`'s pinned `httpx2`.
  */
 export const VIBE_HTTPX_USER_AGENT = "python-httpx2/2.16.0";
 
@@ -532,14 +533,15 @@ function sessionFingerprint(body) {
  * Build the headers for an upstream request.
  *
  * @param incoming  client headers (Headers | plain object | array | undefined)
- * @param opts.apiKey        Vibe key to send as the bearer token
- * @param opts.userAgent     User-Agent override (default: Vibe CLI or httpx2 for platform)
- * @param opts.version       Vibe CLI version used in the default User-Agent
- * @param opts.method        HTTP method (GET omits Content-Type and defaults Accept to * / *)
- * @param opts.platform      true for MistralPlatformHTTPClient GET calls (httpx2 UA, Accept: * / *, no Content-Type)
- * @param opts.affinityId    session id forwarded as x-affinity for KV-cache routing
- * @param opts.extraHeaders  extra headers to set, e.g. { origin: "https://chat.mistral.ai" }
- * @param opts.body          request body (string), used to pick the Accept header
+ * @param opts.apiKey             Vibe key to send as the bearer token
+ * @param opts.userAgent          Chat/API User-Agent override (default: Vibe CLI)
+ * @param opts.platformUserAgent  Platform httpx2 User-Agent override (default: python-httpx2/2.16.0)
+ * @param opts.version            Vibe CLI version used in the default User-Agent
+ * @param opts.method             HTTP method (GET/HEAD/bodyless DELETE omit Content-Type and default Accept to * / *)
+ * @param opts.platform           true for MistralPlatformHTTPClient / httpx2 calls (httpx2 UA, Accept: * / *, no Content-Type)
+ * @param opts.affinityId         session id forwarded as x-affinity for KV-cache routing
+ * @param opts.extraHeaders       extra headers to set, e.g. { origin: "https://chat.mistral.ai" }
+ * @param opts.body               request body (string), used to pick the Accept header
  * @returns Headers carrying only the official-client fingerprint
  */
 export function sanitizeHeaders(incoming, opts = {}) {
@@ -555,11 +557,16 @@ export function sanitizeHeaders(incoming, opts = {}) {
     }
   }
 
+  const methodUpper = String(opts.method ?? "").toUpperCase();
   const isPlatform = Boolean(opts.platform);
-  const isGet = isPlatform || String(opts.method ?? "").toUpperCase() === "GET";
-  const stream = !isGet && isStreamBody(opts.body);
+  const isNoBody =
+    isPlatform ||
+    methodUpper === "GET" ||
+    methodUpper === "HEAD" ||
+    (methodUpper === "DELETE" && opts.body === undefined);
+  const stream = !isNoBody && isStreamBody(opts.body);
   const clientAccept = headers.get("accept");
-  if (isGet) {
+  if (isNoBody) {
     if (!clientAccept || clientAccept.trim() === "*/*") {
       headers.set("accept", "*/*");
     }
@@ -579,10 +586,9 @@ export function sanitizeHeaders(incoming, opts = {}) {
   if (opts.apiKey) headers.set("authorization", `Bearer ${opts.apiKey}`);
   headers.set(
     "user-agent",
-    opts.userAgent ??
-      (isPlatform
-        ? VIBE_HTTPX_USER_AGENT
-        : vibeUserAgent(opts.version ?? VIBE_CLI_VERSION))
+    isPlatform
+      ? (opts.platformUserAgent ?? VIBE_HTTPX_USER_AGENT)
+      : (opts.userAgent ?? vibeUserAgent(opts.version ?? VIBE_CLI_VERSION))
   );
 
   if (opts.affinityId) {
@@ -940,11 +946,15 @@ export function loadConfig(env = {}) {
   const attributionOff = ["0", "false", "off", "no"].includes(
     String(env.ATTRIBUTION ?? "").toLowerCase()
   );
-  const vibeVersion = env.VIBE_CLI_VERSION || VIBE_CLI_VERSION;
+  const vibeVersion = env.VIBE_CLI_VERSION?.trim() || VIBE_CLI_VERSION;
+  const customUserAgent = env.VIBE_USER_AGENT?.trim() || undefined;
+  const effectiveVersion = isAutoVibeVersion(vibeVersion) ? VIBE_CLI_VERSION : vibeVersion;
   return {
     upstreamBase: (env.MISTRAL_UPSTREAM_BASE ?? UPSTREAM_BASE).replace(/\/+$/, ""),
-    userAgent: env.VIBE_USER_AGENT ?? vibeUserAgent(vibeVersion),
-    // the CLI release the attribution block reports
+    userAgent: customUserAgent ?? vibeUserAgent(effectiveVersion),
+    customUserAgent,
+    platformUserAgent: env.VIBE_PLATFORM_USER_AGENT?.trim() || undefined,
+    // the CLI release the attribution block reports ("auto"/"latest" tracks upstream)
     vibeVersion,
     // the session id the block reports (default: a UUID derived per conversation)
     vibeSessionId: env.VIBE_SESSION_ID || null,
@@ -999,7 +1009,7 @@ export async function identifyKey(apiKey, opts = {}) {
   const consoleBase = (opts.consoleBase ?? DEFAULT_CONSOLE_BASE).replace(/\/+$/, "");
   const headers = sanitizeHeaders(null, {
     apiKey,
-    userAgent: opts.userAgent,
+    platformUserAgent: opts.platformUserAgent,
     extraHeaders: opts.extraHeaders,
     platform: true,
   });
@@ -1073,7 +1083,7 @@ export async function fetchBilling(apiKey, opts = {}) {
   const base = (opts.upstreamBase ?? UPSTREAM_BASE).replace(/\/+$/, "");
   const headers = sanitizeHeaders(null, {
     apiKey,
-    userAgent: opts.userAgent,
+    platformUserAgent: opts.platformUserAgent,
     extraHeaders: opts.extraHeaders,
     platform: true,
   });

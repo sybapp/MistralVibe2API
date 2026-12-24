@@ -12,7 +12,7 @@
 
 ## 调研结论：Vibe CLI 是如何发起请求的
 
-以下全部读自官方开源仓库 [mistralai/mistral-vibe](https://github.com/mistralai/mistral-vibe)（v3.2.4，2026-12-11）及其依赖的 SDK：
+以下全部读自官方开源仓库 [mistralai/mistral-vibe](https://github.com/mistralai/mistral-vibe)（v3.2.9）的源码与真实抓包：
 
 ### 端点与认证
 
@@ -36,9 +36,11 @@ CLI 实际发出的请求（抓包等价物）：
 ```http
 POST https://api.mistral.ai/v1/chat/completions
 Authorization: Bearer <Vibe key>
-User-Agent: speakeasy-sdk/python 3.5.0 2.935.1 1.0.0 mistralai
+User-Agent: mistral-client-python/Mistral-Vibe/3.2.9
 Content-Type: application/json
 Accept: text/event-stream        # 流式时
+Accept-Encoding: gzip, deflate, br
+x-affinity: <metadata.session_id>
 ```
 
 ```json
@@ -56,8 +58,11 @@ Accept: text/event-stream        # 流式时
 
 要点：
 
-- **User-Agent 是 `mistralai` Python SDK（Speakeasy 生成）的 UA**：`speakeasy-sdk/python 3.5.0 2.935.1 1.0.0 mistralai`（版本号随 SDK 升级，见 `mistralai/client/_version.py`）。除此之外 SDK 不发任何自定义头。
-- 请求体就是标准 OpenAI chat completions；`reasoning_effort` 只对会推理的模型发；Mistral 拒绝 greedy sampling 带 `top_p`，所以 CLI 有温度时才带 `top_p`。
+- **User-Agent 按客户端区分**：
+  - 对话（`POST /v1/chat/completions`）与单模型查询（`GET /v1/models/<id>`）：`mistral-client-python/Mistral-Vibe/3.2.9`（来自 `vibe/utils/http.py` 的 `get_user_agent("mistral")`，覆盖了 SDK 默认 UA），并附带 `x-affinity: <session_id>`。
+  - 平台 GET 接口（`GET /v1/model-catalog`、`GET /v1/models` 列表、`/api/vibe/whoami`、`/v1/billing/*`）：使用 `httpx2`，UA 为 `python-httpx2/2.16.0`，`Accept: */*`，无 `Content-Type`。
+  - 所有请求均显式发送 `Accept-Encoding: gzip, deflate, br`。
+- 请求体就是标准 OpenAI chat completions；`reasoning_effort` 只对会推理的模型发；存在非空 `tools` 且调用方未显式设置时补齐 `parallel_tool_calls: true`；Mistral 拒绝 greedy sampling 带 `top_p`，所以 CLI 有温度时才带 `top_p`。
 - 响应是标准 OpenAI SSE（`choices[0].delta.content` 可能是字符串，也可能是 `[{type:"text"}]` / `[{type:"thinking"}]` 分片数组；usage 在最后一个 chunk）。
 
 ### CLI 实际请求的模型名：`mistral-vibe-cli-*`（v3.2.x 起默认改用 Large 4）
@@ -68,7 +73,7 @@ Accept: text/event-stream        # 流式时
 | --- | --- |
 | `mistral-vibe-cli-latest` | 旧版 harness `LocalModelRoute` 的默认模型，即 Mistral Medium 3.5（`mistral-medium-latest` 的别名） |
 | `mistral-vibe-cli-with-tools` | 联网搜索等 utility 调用的默认模型 |
-| `mistral-vibe-cli-fast` | 快速 utility 模型（标题生成等），v3.2.4 仍在使用（`_narration.py` 的 `_NARRATION_MODEL`） |
+| `mistral-vibe-cli-fast` | 快速 utility 模型（标题生成等），v3.2.9 仍在使用（`_narration.py` 的 `_NARRATION_MODEL`） |
 
 **v3.2.0 起的两个变化**（读 `vibe/core/config/vibe_schema.py` 与 `_retired_medium_3_5.py`）：
 
@@ -108,7 +113,7 @@ Accept: text/event-stream        # 流式时
 
 1. 同一个端点 `https://api.mistral.ai/v1/chat/completions`；
 2. 同一个 Vibe key（Bearer）；
-3. 同一个 User-Agent（`speakeasy-sdk/python 3.5.0 …`，可用环境变量/插件选项覆盖，SDK 升级时跟着改）；
+3. 同一个 User-Agent（对话/单模型为 `mistral-client-python/Mistral-Vibe/3.2.9`，平台 GET 与模型列表为 `python-httpx2/2.16.0`，可用环境变量/插件选项分别覆盖）；
 4. **优先使用 Vibe 表面的模型名**（CLI 现默认 `mistral-large-4-0`，`mistral-vibe-cli-*` 作为兼容名保留），这是 CLI 真正发上去的线报名；
 5. **只透传 `content-type` 和 `accept`**，其余客户端头全部剥掉（`user-agent`、`x-stainless-*`、`x-title`、`origin`、`referer`、`anthropic-*`、`x-api-key`、cookie……）， Mistral 看不到前端是哪个 harness。
 
@@ -133,25 +138,27 @@ Accept: text/event-stream        # 流式时
 ```json
 "metadata": {
   "call_source": "vibe_code", "call_type": "main_call", "host_kind": "local",
-  "session_id": "<同一对话稳定的 UUID>", "agent_entrypoint": "cli",
-  "client_name": "vibe_cli", "client_version": "3.2.4", "agent_version": "3.2.4",
-  "version": "3.2.4", "os": "<本机>", "arch": "<本机>", "os_version": "<本机>"
+  "session_id": "<同一对话稳定的 UUIDv4>", "message_id": "message-<24位小写hex>",
+  "agent_entrypoint": "cli", "client_name": "vibe_cli",
+  "client_version": "3.2.9", "agent_version": "3.2.9", "version": "3.2.9",
+  "terminal_emulator": "unknown", "os": "<本机>", "arch": "<本机>", "os_version": "<本机>"
 }
 ```
 
 - **`session_id` 按对话稳定，且是 CLI 的形状**：官方 CLI 的会话 ID 是**完整小写 UUID**（v3.2.3 的 `vibe --session-id UUID` 只接受这种形状，会话目录名取它的前 8 位）。
-  代理由首条用户消息派生同一个 UUID，同一对话的多轮请求归为同一会话；原来发的 `vibe-<8位hex>` 是任何 CLI 版本都不会产生的形状，已改掉
+  代理由首条用户消息派生同一个 UUIDv4，同一对话的多轮请求归为同一会话，同时写入请求头 `x-affinity`；原来发的 `vibe-<8位hex>` 是任何 CLI 版本都不会产生的形状，已改掉
+- **`message_id`**：按请求生成 `message-<24位小写hex>`（对齐 `_delivery_receipts.py`），调用方显式传入时优先保留
 - 想固定会话时用 `VIBE_SESSION_ID`（插件选项 `vibeSessionId`）；调用方在 `metadata.session_id` 里显式给出的值仍然优先
 - 调用方显式提供的同名字段优先（逐字段保留）
-- **`version` / `agent_version` / `client_version` 跟官方 CLI 版本走**：v3.1.5 之前它们也是 3.1.5，v3.2.0 起是 CLI 的 `__version__`（当前 3.2.4，见 `src/core.mjs` 的 `VIBE_CLI_VERSION`）。旧版本号会让请求看起来像被重放的老客户端，所以用 `VIBE_CLI_VERSION`（插件选项 `vibeVersion`）覆盖，而不是手改。
-- `os` 和 `arch` 取自代理运行时（Windows 使用 `windows` 作为系统名），`os_version` 取自 `node:os` 的 `release()`。空字段会省略
-- 同时按 Mistral schema 清理 assistant 消息里的 `reasoning_content` / `reasoning`（否则 422，这是 PR 修的另一半问题）
-- **没有伪造的部分**：`user_plan`、`message_id`、`parent_session_id`、`experiment_attributes` 依赖账号或会话内部状态，代理不发；CLI 的 `metadata` 里它们本身也常是缺省的（`exclude_none`）
+- **`version` / `agent_version` / `client_version` 跟官方 CLI 版本走**：v3.1.5 之前它们也是 3.1.5，v3.2.0 起是 CLI 的 `__version__`（当前 3.2.9，见 `src/core.mjs` 的 `VIBE_CLI_VERSION`）。默认静态固定为 `3.2.9`（不发联网请求）；也可用 `VIBE_CLI_VERSION`（插件选项 `vibeVersion`）自定义版本号，或显式设为 `"auto"` / `"latest"` 自动追踪上游最新版本。
+- `os`、`arch`、`os_version` 对齐 `vibe/utils/platform.py`：Linux 使用 `os.machine()` 与 `/etc/os-release`（`VERSION_ID`/`VERSION`），macOS 读取 `SystemVersion.plist` 的 `ProductVersion`，Windows 使用 `windows` 与 `os.release()`，读取失败时回退 `os.release()`。
+- 同时按 Mistral schema 清理 assistant 消息里的 `reasoning_content` / `reasoning`（否则 422，这是 PR 修的另一半问题），并在有非空 `tools` 时补齐 `parallel_tool_calls: true`。
+- **没有伪造的部分**：`user_plan`、`parent_session_id`、`experiment_attributes` 依赖账号或会话内部状态，代理不发；CLI 的 `metadata` 里它们本身也常是缺省的（`exclude_none`）
 
 #### 仍然存在的限制
 
-1. **Mistral 随时可能收紧**：这依赖官方字段被接受，属于"让请求看起来像官方客户端"，不是官方授权的第三方通道。若哪天失效，第一件事是重新核对官方 `build_metadata.py` 有没有新增必填字段。
-2. **需要 Vibe 类型 key**（`plan_type: CHAT`）：API key 无论带什么 metadata 都记 API 池（见下一节实测）。
+1. **Mistral 随时可能收紧**：这依赖官方字段被接受，属于"让请求看起来像官方客户端"，不是官方授权的第三方通道。若哪天失效，第一件事是重新核对官方 `build_metadata.py` 与 `vibe/utils/http.py` 有没有新增必填字段或头。
+2. **账号 key 类型影响模型门控**：2026-12 实测表明计费池由归属 metadata 决定，而 `plan_type`（`CHAT` / `API`）决定该 key 能调哪些模型（免费 Vibe key 仅 `*-vibe-free` 变体，API key 无法调 `*-vibe-free`）。
 3. **OAuth 路径不可行**：CLI 有 OAuth 登录（`auth.mistral.ai`，`client_id` 为内部注册，`VIBE_CLI_OIDC_ENABLED` 控制），但那是私有的客户端身份，第三方实现属于冒用，且 token 校验（issuer/audience/client_id）随时可收紧。
 
 ### 历史记录：早先以为计量归属由 key 类型决定（已被上一节推翻）
@@ -283,8 +290,9 @@ magpie provider test mistral-vibe
 | 选项 | 说明 |
 | --- | --- |
 | `upstreamBase` | 覆盖上游，默认 `https://api.mistral.ai/v1`（区域端点如 `https://api.eu.mistral.ai/v1`） |
-| `userAgent` | 覆盖伪装的 User-Agent |
-| `vibeVersion` | 归属块里报的 CLI 版本，默认 `3.2.4`（想装成旧版 CLI 时用） |
+| `userAgent` | 覆盖对话/单模型请求的 User-Agent（默认 `mistral-client-python/Mistral-Vibe/<version>`） |
+| `platformUserAgent` | 覆盖平台 GET / 模型列表请求的 User-Agent（默认 `python-httpx2/2.16.0`） |
+| `vibeVersion` | 归属块与默认 UA 里的 CLI 版本，默认 `3.2.9`；可填自定义版本号，或设为 `"auto"` / `"latest"` 自动追踪上游最新版本 |
 | `vibeSessionId` | 归属块里报的会话 ID，默认按对话派生一个 UUID（CLI 的 `vibe --session-id` 形状）；想固定会话时用 |
 | `extraHeaders` | 额外上游头，如 `{"origin": "https://chat.mistral.ai"}` |
 | `usageUrl` | 可选用量查询地址，返回 `{plan, used, limit}`；Mistral 没有公开的按 key 用量 API，默认不查 |
@@ -434,8 +442,9 @@ MISTRAL_API_KEY=你的Vibekey node src/server.mjs
 | `MISTRAL_API_KEY`（或 `VIBE_API_KEY`） | 无 | Vibe key；不配则要求客户端自带 key |
 | `ALLOW_CLIENT_KEY` | 关 | 置 `1` 时优先用客户端自己的 Bearer token（多租户） |
 | `MISTRAL_UPSTREAM_BASE` | `https://api.mistral.ai/v1` | 上游地址 |
-| `VIBE_USER_AGENT` | `speakeasy-sdk/python 3.5.0 2.935.1 1.0.0 mistralai` | 伪装的 UA |
-| `VIBE_CLI_VERSION` | `3.2.4` | 归属块里报的 CLI 版本（`version`/`agent_version`/`client_version`） |
+| `VIBE_USER_AGENT` | `mistral-client-python/Mistral-Vibe/<version>` | 覆盖对话/单模型请求的 UA |
+| `VIBE_PLATFORM_USER_AGENT` | `python-httpx2/2.16.0` | 覆盖平台 GET 与 `/v1/models` 列表请求的 UA |
+| `VIBE_CLI_VERSION` | `3.2.9` | 归属块与默认 UA 里的 CLI 版本；设为 `auto`/`latest` 自动追踪上游 |
 | `VIBE_SESSION_ID` | 无 | 归属块里报的会话 ID；默认按对话派生 UUID |
 | `VIBE_MAX_IMAGES` | `off` | 图片上限开关：设成数字（如 `20`）即按模型实际上限裁剪，不设或 `off` 原样透传 |
 | `VIBE_IMAGE_LIMITS` | 无 | 按模型覆盖上限的 JSON，如 `{"deepseek-v4-1-flash-1017":16}`；`0` 表示该模型不裁剪 |
@@ -486,13 +495,14 @@ MISTRAL_API_KEY=mstrl_… node --test test/live.test.mjs   # 线上回归（真�
 ## 风险与限制
 
 - **这是指纹伪装，不是官方通道。** Mistral 随时可以改判定逻辑（比如要求 SDK 签名、TLS 指纹、额外的 vibe 专属头）。UA 可配置就是为了跟随官方 SDK 版本变化；如果失效，先检查 `mistralai` SDK 的 `_version.py` 更新 `VIBE_USER_AGENT`，再按下面的流程核对 `metadata`。
-- **跟着官方版本走。** 本仓库对齐 [mistralai/mistral-vibe](https://github.com/mistralai/mistral-vibe) **v3.2.4**。官方发版后，按这个顺序核对：
+- **跟着官方版本走。** 本仓库对齐 [mistralai/mistral-vibe](https://github.com/mistralai/mistral-vibe) **v3.2.9**。官方发版后，按这个顺序核对：
 
   ```bash
   cd /tmp && git clone --depth 50 https://github.com/mistralai/mistral-vibe git-vibe
   cd git-vibe && git tag | tail -5
-  cd /tmp/git-vibe && git diff v3.2.4 <新版本> -- \
+  cd /tmp/git-vibe && git diff v3.2.9 <新版本> -- \
     vibe/core/telemetry/types.py vibe/core/telemetry/build_metadata.py \
+    vibe/utils/http.py vibe/utils/platform.py \
     pyproject.toml vibe/core/config/vibe_schema.py \
     harness/runtimes/python/python/mistralai_vibe_local_harness/vibe/adapters/mistral.py
   ```
@@ -501,8 +511,9 @@ MISTRAL_API_KEY=mstrl_… node --test test/live.test.mjs   # 线上回归（真�
   | --- | --- |
   | `vibe/__init__.py` 的 `__version__` | 更新 `src/core.mjs` 的 `VIBE_CLI_VERSION` |
   | 会话 ID 的形状（如 `--session-id` 的参数规则、会话目录命名） | 更新 `vibeSessionId` 与 `test/core.test.mjs` 的形状断言 |
-  | `pyproject.toml` 的 `mistralai==` | 更新 `VIBE_SDK_USER_AGENT`（SDK 的 Speakeasy 版本号在 `mistralai/client/_version.py`） |
-  | `TelemetryRequestMetadata` / `build_request_metadata()` 新增字段 | 补进 `buildVibeAttribution`；`user_plan`/`message_id` 这类依赖账号状态的字段不必伪造 |
+  | `vibe/utils/http.py` 的 `get_user_agent()` | 更新 `vibeUserAgent()` |
+  | 依赖的 `httpx2` 版本（`ACCEPT_ENCODING` / UA） | 更新 `src/core.mjs` 的 `VIBE_HTTPX_USER_AGENT` / `VIBE_ACCEPT_ENCODING` |
+  | `TelemetryRequestMetadata` / `build_request_metadata()` 新增字段 | 补进 `buildVibeAttribution` / `prepareVibeRequest` |
   | `vibe_schema.py` 的 `DEFAULT_ACTIVE_MODEL_CONFIG`、`_retired_*.py`、`_narration.py` 的模型名 | 更新 `MODELS` 静态目录与 `test/live.test.mjs` 的候选列表 |
   | `adapters/mistral.py` 的 `_message_payload` / `kwargs` | 请求体形状（推理回放、`top_p`、`parallel_tool_calls`、`max_tokens`） |
   | 请求头（`request_headers()`、`extra_headers`） | 如需跟踪，用 `VIBE_EXTRA_HEADERS` 或插件 `extraHeaders` |
