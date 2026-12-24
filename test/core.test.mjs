@@ -126,13 +126,13 @@ test("parseMacProductVersion reads ProductVersion from SystemVersion.plist", () 
   assert.equal(parseMacProductVersion("<dict></dict>"), null);
 });
 
-test("isAutoVibeVersion identifies empty, auto, and latest values", () => {
-  assert.equal(isAutoVibeVersion(undefined), true);
-  assert.equal(isAutoVibeVersion(null), true);
-  assert.equal(isAutoVibeVersion(""), true);
+test("isAutoVibeVersion only enables auto mode for explicit auto/latest values", () => {
+  assert.equal(isAutoVibeVersion(undefined), false);
+  assert.equal(isAutoVibeVersion(null), false);
+  assert.equal(isAutoVibeVersion(""), false);
+  assert.equal(isAutoVibeVersion("3.2.9"), false);
   assert.equal(isAutoVibeVersion("auto"), true);
   assert.equal(isAutoVibeVersion("LATEST"), true);
-  assert.equal(isAutoVibeVersion("3.2.9"), false);
 });
 
 test("fetchLatestVibeVersion reads GitHub redirect and falls back to PyPI", async () => {
@@ -170,6 +170,18 @@ test("fetchLatestVibeVersion reads GitHub redirect and falls back to PyPI", asyn
 
 test("createVibeVersionResolver respects pins and caches auto-fetched versions", async () => {
   let fetches = 0;
+  const defaultPinned = createVibeVersionResolver({
+    fallback: "3.2.9",
+    fetchVersion: async () => {
+      fetches++;
+      return "3.3.0";
+    },
+  });
+  assert.equal(defaultPinned.pinned, true);
+  assert.equal(defaultPinned.resolve(), "3.2.9");
+  assert.equal(await defaultPinned.refresh(), "3.2.9");
+  assert.equal(fetches, 0);
+
   const pinned = createVibeVersionResolver({
     version: "3.2.4",
     fetchVersion: async () => {
@@ -185,6 +197,7 @@ test("createVibeVersionResolver respects pins and caches auto-fetched versions",
   let clock = 1_000;
   let remote = "3.3.0";
   const auto = createVibeVersionResolver({
+    version: "auto",
     fallback: "3.2.0",
     ttlMs: 1_000,
     retryMs: 500,

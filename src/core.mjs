@@ -53,11 +53,11 @@ const GITHUB_RELEASE_LATEST_URL =
   "https://github.com/mistralai/mistral-vibe/releases/latest";
 const PYPI_MISTRAL_VIBE_URL = "https://pypi.org/pypi/mistral-vibe/json";
 
-/** True when a configured vibeVersion means "track the latest upstream release". */
+/** True when a configured vibeVersion explicitly opts in to tracking upstream latest. */
 export function isAutoVibeVersion(value) {
-  if (value === undefined || value === null || value === "") return true;
-  const normalized = String(value).trim().toLowerCase();
-  return normalized === "" || normalized === "auto" || normalized === "latest";
+  if (typeof value !== "string") return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized === "auto" || normalized === "latest";
 }
 
 async function fetchWithTimeout(url, options, fetchImpl, timeoutMs) {
@@ -117,9 +117,10 @@ export async function fetchLatestVibeVersion({
 
 /**
  * Resolve the CLI version to report in the attribution block.
- * - Explicit `version` (other than "auto"/"latest"/empty): pinned, no network.
- * - Auto mode: returns the cached latest version synchronously (starting from
- *   `fallback`) and refreshes in the background when stale without blocking.
+ * - Unset / empty: pinned to `fallback` (default VIBE_CLI_VERSION), no network.
+ * - Explicit version string (e.g. "3.2.8"): pinned to that value, no network.
+ * - "auto" / "latest": returns the cached latest version synchronously (starting
+ *   from `fallback`) and refreshes in the background when stale without blocking.
  */
 export function createVibeVersionResolver({
   version,
@@ -131,7 +132,10 @@ export function createVibeVersionResolver({
   now = () => Date.now(),
 } = {}) {
   if (!isAutoVibeVersion(version)) {
-    const pinned = String(version).trim();
+    const pinned =
+      typeof version === "string" && version.trim()
+        ? version.trim()
+        : fallback;
     return {
       pinned: true,
       resolve: () => pinned,
