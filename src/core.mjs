@@ -2,17 +2,22 @@
  * Shared core for MistralVibe2API.
  *
  * What the official Vibe CLI actually sends (verified against the
- * mistralai/mistral-vibe source, v3.2.9):
+ * mistralai/mistral-vibe source and live v3.2.9 traffic capture):
  *
  *   POST https://api.mistral.ai/v1/chat/completions
  *   Authorization: Bearer <Vibe API key>          (key created at
  *                                                    chat.mistral.ai/code/extensions)
- *   User-Agent: speakeasy-sdk/python 3.5.0 ...    (the mistralai Python SDK,
- *                                                   pinned at 3.5.0)
+ *   User-Agent: mistral-client-python/Mistral-Vibe/3.2.9
+ *                                                 (vibe/utils/http.py get_user_agent)
  *   Accept: text/event-stream                     (when stream: true)
+ *   Accept-Encoding: gzip, deflate, br
  *   Content-Type: application/json
+ *   x-affinity: <metadata.session_id>             (KV-cache session affinity)
  *
- * The SDK is Speakeasy-generated and sets nothing else besides user-agent.
+ * Platform HTTP endpoints (/v1/model-catalog, /api/vibe/whoami, /v1/billing/*)
+ * use httpx2 directly with `User-Agent: python-httpx2/2.16.0`, `Accept: * / *`,
+ * `Accept-Encoding: gzip, deflate, br`, and no `Content-Type`.
+ *
  * From 2026-12-01 Mistral bills usage made through non-Mistral products
  * against the free API allowance instead of the Vibe allowance, so the proxy
  * rewrites every request to look exactly like the Vibe CLI: same endpoint,
@@ -20,6 +25,7 @@
  * front of it.
  */
 
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { machine, release } from "node:os";
 
@@ -27,26 +33,45 @@ export const UPSTREAM_BASE = "https://api.mistral.ai/v1";
 export const UPSTREAM_ORIGIN = "https://api.mistral.ai";
 
 /**
- * User-Agent of the official Vibe CLI. The CLI pins mistralai==3.5.0
- * (see mistral-vibe pyproject.toml); that SDK version reports:
- *   speakeasy-sdk/python 3.5.0 2.935.1 1.0.0 mistralai
- * Override with the VIBE_USER_AGENT env var (or plugin option) when the SDK
- * version moves.
- */
-export const VIBE_SDK_USER_AGENT = "speakeasy-sdk/python 3.5.0 2.935.1 1.0.0 mistralai";
-
-/**
- * The Vibe CLI release whose attribution block we ride. It is the CLI's
- * `vibe/__init__.py` `__version__`, and from v3.2.0 it rides every provider
- * request as the block's `version`, `agent_version` and `client_version`
- * (`vibe/core/telemetry/build_metadata.py`). Track it with the CLI: the
- * attribution is what lands a completion in the Vibe request marts, and a
- * block reporting an old CLI reads like a replayed client.
+ * The Vibe CLI release whose attribution block and User-Agent we ride. It is
+ * the CLI's `vibe/__init__.py` `__version__`, and from v3.2.0 it rides every
+ * provider request as the block's `version`, `agent_version` and
+ * `client_version` (`vibe/core/telemetry/build_metadata.py`). Track it with
+ * the CLI: the attribution is what lands a completion in the Vibe request
+ * marts, and a block reporting an old CLI reads like a replayed client.
  *
  * Override with the VIBE_CLI_VERSION env var (or plugin option) when the
- * release moves, the same way VIBE_USER_AGENT follows the SDK.
+ * release moves, the same way VIBE_USER_AGENT overrides the User-Agent.
  */
 export const VIBE_CLI_VERSION = "3.2.9";
+
+/**
+ * User-Agent of the official Vibe CLI for Mistral backend calls
+ * (`vibe/utils/http.py` `get_user_agent("mistral")`).
+ */
+export function vibeUserAgent(version = VIBE_CLI_VERSION) {
+  return `mistral-client-python/Mistral-Vibe/${version}`;
+}
+
+/**
+ * Default User-Agent of the official Vibe CLI for Mistral API calls.
+ * Override with the VIBE_USER_AGENT env var (or plugin option) if needed.
+ */
+export const VIBE_SDK_USER_AGENT = vibeUserAgent(VIBE_CLI_VERSION);
+
+/**
+ * User-Agent sent by `MistralPlatformHTTPClient` (httpx2) on platform GET
+ * endpoints such as `/v1/model-catalog`, `/api/vibe/whoami`, and `/v1/billing/*`.
+ */
+export const VIBE_HTTPX_USER_AGENT = "python-httpx2/2.16.0";
+
+/** Accept-Encoding sent by httpx2 / the official Vibe CLI. */
+export const VIBE_ACCEPT_ENCODING = "gzip, deflate, br";
+
+/** Mint a CLI-shaped `message_id` (`message-<24 lowercase hex>`). */
+export function vibeMessageId() {
+  return `message-${randomBytes(12).toString("hex")}`;
+}
 
 const STABLE_VERSION_RE = /^\d+\.\d+\.\d+$/;
 const GITHUB_RELEASE_LATEST_URL =
@@ -263,6 +288,7 @@ export function buildVibeAttribution(overrides = {}) {
     client_version: version,
     agent_version: version,
     version,
+    terminal_emulator: "unknown",
     ...overrides,
   };
 }
@@ -417,9 +443,18 @@ export function prepareVibeRequest(
         call_source: metadata.call_source ?? VIBE_CALL_SOURCE,
         call_type: metadata.call_type ?? "main_call",
         host_kind: metadata.host_kind ?? "local",
+        terminal_emulator: metadata.terminal_emulator ?? "unknown",
         session_id: metadata.session_id ?? vibeSessionId(body, { sessionId }),
+        message_id: metadata.message_id ?? vibeMessageId(),
       },
     };
+  }
+  if (
+    Array.isArray(result.tools) &&
+    result.tools.length > 0 &&
+    result.parallel_tool_calls === undefined
+  ) {
+    result.parallel_tool_calls = true;
   }
   if (Array.isArray(body.messages)) {
     result.messages = body.messages.map((message) => {
@@ -456,7 +491,7 @@ export function vibeSessionId(body, opts = {}) {
 
 /** A UUID-shaped id for a conversation, from the same stable seed. */
 function uuidFromSeed(hex) {
-  // v5-style layout (version 5 nibble, RFC 4122 variant), computed from the
+  // v4-style layout (version 4 nibble, RFC 4122 variant), computed from the
   // session seed so one conversation keeps one id across requests and processes.
   const bytes = [];
   let state = 0x811c9dc5;
@@ -465,7 +500,7 @@ function uuidFromSeed(hex) {
     state = Math.imul(state ^ (hex.charCodeAt(i % hex.length) + i * 131), 0x01000193);
     bytes.push((state >>> 24) & 0xff);
   }
-  bytes[6] = (bytes[6] & 0x0f) | 0x50;
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
   const s = bytes.map((b) => b.toString(16).padStart(2, "0")).join("");
   return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20)}`;
@@ -498,7 +533,11 @@ function sessionFingerprint(body) {
  *
  * @param incoming  client headers (Headers | plain object | array | undefined)
  * @param opts.apiKey        Vibe key to send as the bearer token
- * @param opts.userAgent     User-Agent to impersonate (default: Vibe CLI SDK)
+ * @param opts.userAgent     User-Agent override (default: Vibe CLI or httpx2 for platform)
+ * @param opts.version       Vibe CLI version used in the default User-Agent
+ * @param opts.method        HTTP method (GET omits Content-Type and defaults Accept to * / *)
+ * @param opts.platform      true for MistralPlatformHTTPClient GET calls (httpx2 UA, Accept: * / *, no Content-Type)
+ * @param opts.affinityId    session id forwarded as x-affinity for KV-cache routing
  * @param opts.extraHeaders  extra headers to set, e.g. { origin: "https://chat.mistral.ai" }
  * @param opts.body          request body (string), used to pick the Accept header
  * @returns Headers carrying only the official-client fingerprint
@@ -516,18 +555,39 @@ export function sanitizeHeaders(incoming, opts = {}) {
     }
   }
 
-  const stream = isStreamBody(opts.body);
+  const isPlatform = Boolean(opts.platform);
+  const isGet = isPlatform || String(opts.method ?? "").toUpperCase() === "GET";
+  const stream = !isGet && isStreamBody(opts.body);
   const clientAccept = headers.get("accept");
-  if (stream) {
-    headers.set("accept", "text/event-stream");
-  } else if (!clientAccept || clientAccept.trim() === "*/*") {
-    // the SDK asks for JSON explicitly; a bare */* tells Mistral nothing
-    headers.set("accept", "application/json");
+  if (isGet) {
+    if (!clientAccept || clientAccept.trim() === "*/*") {
+      headers.set("accept", "*/*");
+    }
+    headers.delete("content-type");
+  } else {
+    if (stream) {
+      headers.set("accept", "text/event-stream");
+    } else if (!clientAccept || clientAccept.trim() === "*/*") {
+      // the SDK asks for JSON explicitly; a bare */* tells Mistral nothing
+      headers.set("accept", "application/json");
+    }
+    if (!headers.has("content-type")) headers.set("content-type", "application/json");
   }
-  if (!headers.has("content-type")) headers.set("content-type", "application/json");
+
+  headers.set("accept-encoding", VIBE_ACCEPT_ENCODING);
 
   if (opts.apiKey) headers.set("authorization", `Bearer ${opts.apiKey}`);
-  headers.set("user-agent", opts.userAgent ?? VIBE_SDK_USER_AGENT);
+  headers.set(
+    "user-agent",
+    opts.userAgent ??
+      (isPlatform
+        ? VIBE_HTTPX_USER_AGENT
+        : vibeUserAgent(opts.version ?? VIBE_CLI_VERSION))
+  );
+
+  if (opts.affinityId) {
+    headers.set("x-affinity", String(opts.affinityId));
+  }
 
   if (opts.extraHeaders) {
     for (const [name, value] of Object.entries(opts.extraHeaders)) {
@@ -880,11 +940,12 @@ export function loadConfig(env = {}) {
   const attributionOff = ["0", "false", "off", "no"].includes(
     String(env.ATTRIBUTION ?? "").toLowerCase()
   );
+  const vibeVersion = env.VIBE_CLI_VERSION || VIBE_CLI_VERSION;
   return {
     upstreamBase: (env.MISTRAL_UPSTREAM_BASE ?? UPSTREAM_BASE).replace(/\/+$/, ""),
-    userAgent: env.VIBE_USER_AGENT ?? VIBE_SDK_USER_AGENT,
+    userAgent: env.VIBE_USER_AGENT ?? vibeUserAgent(vibeVersion),
     // the CLI release the attribution block reports
-    vibeVersion: env.VIBE_CLI_VERSION || VIBE_CLI_VERSION,
+    vibeVersion,
     // the session id the block reports (default: a UUID derived per conversation)
     vibeSessionId: env.VIBE_SESSION_ID || null,
     // Images per request: 0 (the default) sends every image untouched; a
@@ -940,6 +1001,7 @@ export async function identifyKey(apiKey, opts = {}) {
     apiKey,
     userAgent: opts.userAgent,
     extraHeaders: opts.extraHeaders,
+    platform: true,
   });
   // One retry on a transport error, not on an answer: whoami is a 5s-bounded
   // read, and a socket that loses its keep-alive race (common on Windows, and
@@ -1013,6 +1075,7 @@ export async function fetchBilling(apiKey, opts = {}) {
     apiKey,
     userAgent: opts.userAgent,
     extraHeaders: opts.extraHeaders,
+    platform: true,
   });
   const out = { subscription: null, budget: null };
   // Each read is independent: a refused or reset connection on one endpoint

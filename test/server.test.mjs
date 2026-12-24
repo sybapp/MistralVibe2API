@@ -149,6 +149,7 @@ test("POST /v1/chat/completions streams through with the Vibe fingerprint", asyn
     assert.equal(seen.headers["anthropic-version"], undefined);
     assert.equal(seen.headers["content-type"], "application/json");
     assert.equal(seen.headers.accept, "text/event-stream");
+    assert.equal(seen.headers["x-affinity"], JSON.parse(seen.body).metadata.session_id);
     assert.equal(JSON.parse(seen.body).model, "mistral-medium-latest");
   } finally {
     await stopServer(proxy.server);
@@ -347,6 +348,8 @@ test("GET /v1/models proxies the upstream list", async () => {
     const json = await res.json();
     assert.equal(json.data[0].id, "mistral-medium-latest");
     assert.equal(upstream.received[0].headers["user-agent"], VIBE_SDK_USER_AGENT);
+    assert.equal(upstream.received[0].headers["accept"], "*/*");
+    assert.equal(upstream.received[0].headers["content-type"], undefined);
   } finally {
     await stopServer(proxy.server);
     await stopServer(upstream.server);

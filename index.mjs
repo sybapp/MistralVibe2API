@@ -273,23 +273,27 @@ const MistralVibePlugin = async (input, options = {}) => {
             const url = input instanceof Request ? input.url : String(input);
             let body = init?.body;
             const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+            const resolvedVersion = versionResolver.resolve();
+            let prepared;
             if (method.toUpperCase() === "POST" && new URL(url).pathname.replace(/\/+$/, "").endsWith("/chat/completions")) {
               if (body === undefined && input instanceof Request) body = await input.clone().text();
               if (typeof body === "string") {
-                body = JSON.stringify(
-                  prepareVibeRequest(JSON.parse(body), {
-                    attribution: opts.attribution,
-                    version: versionResolver.resolve(),
-                    sessionId: opts.vibeSessionId,
-                    maxImages: maxImagesNow(),
-                    imageLimitOverrides: imageLimitOverridesNow(),
-                  })
-                );
+                prepared = prepareVibeRequest(JSON.parse(body), {
+                  attribution: opts.attribution,
+                  version: resolvedVersion,
+                  sessionId: opts.vibeSessionId,
+                  maxImages: maxImagesNow(),
+                  imageLimitOverrides: imageLimitOverridesNow(),
+                });
+                body = JSON.stringify(prepared);
               }
             }
             const headers = sanitizeHeaders(init?.headers ?? (input instanceof Request ? input.headers : undefined), {
               apiKey,
               userAgent: opts.userAgent,
+              version: resolvedVersion,
+              method,
+              affinityId: prepared?.metadata?.session_id,
               extraHeaders: opts.extraHeaders,
               body,
             });
@@ -313,6 +317,7 @@ const MistralVibePlugin = async (input, options = {}) => {
                 apiKey: auth.key,
                 userAgent: opts.userAgent,
                 extraHeaders: opts.extraHeaders,
+                platform: true,
               }),
             });
             if (!response.ok) {
@@ -362,9 +367,17 @@ const MistralVibePlugin = async (input, options = {}) => {
       id: PROVIDER,
       async models(provider, { auth } = {}) {
         if (auth?.type !== "api") return provider.models;
-        const headers = sanitizeHeaders(null, {
+        const platformHeaders = sanitizeHeaders(null, {
           apiKey: auth.key,
           userAgent: opts.userAgent,
+          extraHeaders: opts.extraHeaders,
+          platform: true,
+        });
+        const modelsHeaders = sanitizeHeaders(null, {
+          apiKey: auth.key,
+          userAgent: opts.userAgent,
+          version: versionResolver.resolve(),
+          method: "GET",
           extraHeaders: opts.extraHeaders,
         });
         // The Vibe-surface catalog first: it is what the CLI itself reads, so
@@ -372,7 +385,7 @@ const MistralVibePlugin = async (input, options = {}) => {
         try {
           const catalog = await fetch(
             `${opts.upstreamBase}/model-catalog?surface=vibe-code`,
-            { headers }
+            { headers: platformHeaders }
           );
           if (catalog.ok) {
             const data = await catalog.json();
@@ -383,7 +396,7 @@ const MistralVibePlugin = async (input, options = {}) => {
           // fall through to /v1/models
         }
         try {
-          const response = await fetch(`${opts.upstreamBase}/models`, { headers });
+          const response = await fetch(`${opts.upstreamBase}/models`, { headers: modelsHeaders });
           if (!response.ok) return provider.models;
           const data = await response.json();
           const merged = openAIModelsFromUpstream(data, provider.models);

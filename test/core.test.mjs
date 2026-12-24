@@ -24,9 +24,12 @@ import {
   resolveApiKey,
   sanitizeHeaders,
   UPSTREAM_BASE,
+  VIBE_ACCEPT_ENCODING,
   VIBE_CLI_VERSION,
+  VIBE_HTTPX_USER_AGENT,
   VIBE_SDK_USER_AGENT,
   vibeSessionId,
+  vibeUserAgent,
 } from "../src/core.mjs";
 
 test("prepareVibeRequest preserves metadata and tool history without mutating input", () => {
@@ -75,15 +78,40 @@ test("prepareVibeRequest rides the full CLI attribution block", () => {
   assert.equal(metadata.client_version, VIBE_CLI_VERSION);
   assert.equal(metadata.agent_version, VIBE_CLI_VERSION);
   assert.equal(metadata.version, VIBE_CLI_VERSION);
+  assert.equal(metadata.terminal_emulator, "unknown");
+  assert.match(metadata.message_id, /^message-[0-9a-f]{24}$/);
   assert.ok(metadata.os, "reports the host OS");
   assert.ok(metadata.arch, "reports the host arch");
   assert.equal(metadata.arch, metadata.arch.toLowerCase(), "arch is lower-case");
-  // the CLI reports a full UUID (`vibe --session-id UUID`), not a prefixed hex id
+  // the CLI reports a full UUIDv4 (`vibe --session-id UUID`), not a prefixed hex id
   assert.match(
     metadata.session_id,
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
   );
   assert.equal(metadata.session_id, metadata.session_id.toLowerCase());
+});
+
+test("prepareVibeRequest preserves caller terminal_emulator/message_id and sets parallel_tool_calls", () => {
+  const withTools = prepareVibeRequest({
+    messages: [{ role: "user", content: "hi" }],
+    metadata: { terminal_emulator: "iterm2", message_id: "message-custom" },
+    tools: [{ type: "function", function: { name: "read", parameters: {} } }],
+  });
+  assert.equal(withTools.metadata.terminal_emulator, "iterm2");
+  assert.equal(withTools.metadata.message_id, "message-custom");
+  assert.equal(withTools.parallel_tool_calls, true);
+
+  const explicitFalse = prepareVibeRequest({
+    messages: [{ role: "user", content: "hi" }],
+    tools: [{ type: "function", function: { name: "read", parameters: {} } }],
+    parallel_tool_calls: false,
+  });
+  assert.equal(explicitFalse.parallel_tool_calls, false);
+
+  const noTools = prepareVibeRequest({
+    messages: [{ role: "user", content: "hi" }],
+  });
+  assert.equal(noTools.parallel_tool_calls, undefined);
 });
 
 test("the attribution block's version can be pinned to an older CLI", () => {
@@ -242,10 +270,10 @@ test("the block reports a caller-chosen session id", () => {
     { sessionId: "0f2a4c11-9d17-4f6e-8a11-2c6d3f0c9b44" }
   );
   assert.equal(metadata.session_id, "0f2a4c11-9d17-4f6e-8a11-2c6d3f0c9b44");
-  // and vibeSessionId answers the same shape on its own (v5 layout: version 5)
+  // and vibeSessionId answers the same shape on its own (v4 layout: version 4)
   assert.match(
     vibeSessionId({ messages: [{ role: "user", content: "hello" }] }),
-    /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
   );
 });
 
@@ -478,8 +506,10 @@ test("sanitizeHeaders keeps only the official client fingerprint", () => {
 
   assert.equal(headers.get("authorization"), "Bearer vibe-key-123");
   assert.equal(headers.get("user-agent"), VIBE_SDK_USER_AGENT);
+  assert.equal(headers.get("user-agent"), `mistral-client-python/Mistral-Vibe/${VIBE_CLI_VERSION}`);
   assert.equal(headers.get("content-type"), "application/json");
   assert.equal(headers.get("accept"), "text/event-stream");
+  assert.equal(headers.get("accept-encoding"), VIBE_ACCEPT_ENCODING);
 
   // nothing that names the harness survives
   for (const name of [
@@ -495,10 +525,39 @@ test("sanitizeHeaders keeps only the official client fingerprint", () => {
     "anthropic-version",
     "cookie",
     "content-length",
-    "accept-encoding",
   ]) {
     assert.equal(headers.has(name), false, `${name} must be stripped`);
   }
+});
+
+test("sanitizeHeaders sets versioned UA, x-affinity, and httpx2 platform headers", () => {
+  const chat = sanitizeHeaders({}, {
+    apiKey: "k",
+    version: "3.2.8",
+    affinityId: "0f2a4c11-9d17-4f6e-8a11-2c6d3f0c9b44",
+    body: '{"stream":true}',
+  });
+  assert.equal(chat.get("user-agent"), vibeUserAgent("3.2.8"));
+  assert.equal(chat.get("x-affinity"), "0f2a4c11-9d17-4f6e-8a11-2c6d3f0c9b44");
+  assert.equal(chat.get("accept-encoding"), VIBE_ACCEPT_ENCODING);
+
+  const platform = sanitizeHeaders(
+    { "content-type": "application/json", accept: "application/json" },
+    { apiKey: "k", platform: true }
+  );
+  assert.equal(platform.get("user-agent"), VIBE_HTTPX_USER_AGENT);
+  assert.equal(platform.get("accept"), "application/json");
+  assert.equal(platform.has("content-type"), false);
+  assert.equal(platform.get("accept-encoding"), VIBE_ACCEPT_ENCODING);
+
+  const platformDefault = sanitizeHeaders(null, { apiKey: "k", platform: true });
+  assert.equal(platformDefault.get("accept"), "*/*");
+  assert.equal(platformDefault.has("content-type"), false);
+
+  const modelsGet = sanitizeHeaders(null, { apiKey: "k", method: "GET", version: "3.2.9" });
+  assert.equal(modelsGet.get("user-agent"), vibeUserAgent("3.2.9"));
+  assert.equal(modelsGet.get("accept"), "*/*");
+  assert.equal(modelsGet.has("content-type"), false);
 });
 
 test("sanitizeHeaders picks Accept from the body when the client sent none", () => {

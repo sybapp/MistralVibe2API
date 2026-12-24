@@ -4,7 +4,12 @@ import { test } from "node:test";
 import http from "node:http";
 
 import plugin from "../index.mjs";
-import { VIBE_CLI_VERSION, VIBE_SDK_USER_AGENT } from "../src/core.mjs";
+import {
+  VIBE_ACCEPT_ENCODING,
+  VIBE_CLI_VERSION,
+  VIBE_HTTPX_USER_AGENT,
+  VIBE_SDK_USER_AGENT,
+} from "../src/core.mjs";
 import { listenLocal } from "./listen.mjs";
 import { createMockServer, stopServer } from "./mock-server.mjs";
 
@@ -79,6 +84,7 @@ test("loader returns a fetch that rewrites the request fingerprint", async () =>
     assert.equal(seen.length, 1);
     assert.equal(seen[0].headers.authorization, "Bearer vibe-key");
     assert.equal(seen[0].headers["user-agent"], VIBE_SDK_USER_AGENT);
+    assert.equal(seen[0].headers["accept-encoding"], VIBE_ACCEPT_ENCODING);
     assert.equal(seen[0].headers["x-title"], undefined);
     assert.equal(seen[0].headers.accept, "text/event-stream");
     assert.equal(seen[0].url, "/v1/chat/completions");
@@ -88,10 +94,13 @@ test("loader returns a fetch that rewrites the request fingerprint", async () =>
     assert.equal(sentMetadata.session, "keep");
     assert.equal(sentMetadata.host_kind, "local", "the attribution rides along");
     assert.equal(sentMetadata.version, VIBE_CLI_VERSION, "the block names the CLI release");
+    assert.equal(sentMetadata.terminal_emulator, "unknown");
+    assert.match(sentMetadata.message_id, /^message-[0-9a-f]{24}$/);
+    assert.equal(seen[0].headers["x-affinity"], sentMetadata.session_id);
     assert.match(
       sentMetadata.session_id,
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
-      "the plugin reports the CLI's UUID session shape too"
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      "the plugin reports the CLI's UUIDv4 session shape too"
     );
     assert.deepEqual(JSON.parse(seen[0].body).messages, [{ role: "assistant", content: "previous" }]);
 
@@ -106,6 +115,9 @@ test("loader returns a fetch that rewrites the request fingerprint", async () =>
     assert.deepEqual(JSON.parse(seen[1].body).messages, [{ role: "assistant", content: null, tool_calls: [] }]);
     assert.equal((await loaded.fetch(`${loaded.baseURL}/models`)).status, 200);
     assert.equal(seen[2].body, "");
+    assert.equal(seen[2].headers["user-agent"], VIBE_SDK_USER_AGENT);
+    assert.equal(seen[2].headers.accept, "*/*");
+    assert.equal(seen[2].headers["content-type"], undefined);
   } finally {
     await stopServer(upstream);
   }
@@ -548,9 +560,17 @@ async function startAccountMock({ planType = "CHAT", budget = true } = {}) {
         // never reaches the readiness wait below, and the test times out with a
         // misleading error. Answer, then fail the wait with the real reason.
         const uaError =
-          req.headers["user-agent"] === VIBE_SDK_USER_AGENT
+          req.headers["user-agent"] === VIBE_HTTPX_USER_AGENT &&
+          req.headers["accept"] === "*/*" &&
+          req.headers["content-type"] === undefined
             ? null
-            : new Error(`budget request sent UA ${JSON.stringify(req.headers["user-agent"])}`);
+            : new Error(
+                `budget request sent headers ${JSON.stringify({
+                  "user-agent": req.headers["user-agent"],
+                  accept: req.headers["accept"],
+                  "content-type": req.headers["content-type"],
+                })}`
+              );
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify({
@@ -739,7 +759,9 @@ test("usage hook reads a configured usage endpoint", async () => {
   const upstream = createMockServer((req, res) => {
     req.resume();
     req.on("end", () => {
-      assert.equal(req.headers["user-agent"], VIBE_SDK_USER_AGENT);
+      assert.equal(req.headers["user-agent"], VIBE_HTTPX_USER_AGENT);
+      assert.equal(req.headers["accept"], "*/*");
+      assert.equal(req.headers["content-type"], undefined);
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ plan: "Pro", used: 37, limit: 100 }));
     });
