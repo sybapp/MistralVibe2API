@@ -127,12 +127,9 @@ test("the attribution block's version can be pinned to an older CLI", () => {
 test("hostFacts reports the runtime's OS, architecture, and release", () => {
   const facts = hostFacts();
   assert.equal(facts.os, process.platform === "win32" ? "windows" : process.platform);
-  assert.equal(
-    facts.arch,
-    typeof os.machine === "function"
-      ? os.machine().toLowerCase()
-      : process.arch.toLowerCase()
-  );
+  const arch = (os.machine?.() || process.arch).toLowerCase();
+  const linuxNames = { arm64: "aarch64", x64: "x86_64", ia32: "i686" };
+  assert.equal(facts.arch, process.platform === "linux" ? (linuxNames[arch] ?? arch) : arch);
   if (process.platform === "linux" || process.platform === "darwin") {
     assert.ok(facts.os_version);
   } else {
@@ -481,6 +478,10 @@ test("isStreamBody detects stream:true", () => {
   assert.equal(isStreamBody('{"stream":false}'), false);
   assert.equal(isStreamBody('{"messages":[]}'), false);
   assert.equal(isStreamBody(undefined), false);
+  assert.equal(isStreamBody('{"stream":false,"example":{"stream":true}}'), false);
+  assert.equal(isStreamBody('{"stream":true'), false);
+  assert.equal(isStreamBody({ stream: true }), true);
+  assert.equal(isStreamBody({ stream: "true" }), false);
 });
 
 test("sanitizeHeaders keeps only the official client fingerprint", () => {

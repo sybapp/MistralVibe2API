@@ -133,9 +133,50 @@ test("loader returns a fetch that rewrites the request fingerprint", async () =>
     );
     assert.equal(JSON.parse(seen[4].body).metadata.call_source, "vibe_code");
     assert.equal(seen[4].headers["x-affinity"], JSON.parse(seen[4].body).metadata.session_id);
+
+    for (const path of ["/v1/connectors/bootstrap?supports_mcp=true", "/api/vibe/whoami"]) {
+      await loaded.fetch(new URL(path, loaded.baseURL));
+      assert.equal(seen.at(-1).headers["user-agent"], VIBE_HTTPX_USER_AGENT);
+      assert.equal(seen.at(-1).headers["content-type"], undefined);
+    }
   } finally {
     await stopServer(upstream);
   }
+});
+
+test("replay CLI tool input across host sessions without forwarding host headers", async (t) => {
+  const hooks = await plugin.server({}, {});
+  const loaded = await hooks.auth.loader(async () => ({
+    type: "api", key: "dummy", metadata: { keyType: "api" },
+  }));
+  t.mock.method(globalThis, "fetch", async (_, init) => init);
+  const input = {
+    model: "mistral-large-4-0", stream: true, reasoning_effort: "high",
+    messages: [{ role: "user", content: "hi" }],
+    tools: [{ type: "function", function: {
+      name: "example", parameters: { type: "object", examples: [{ stream: true }] },
+    } }],
+  };
+  async function replay(sessionID, body = input) {
+    const headers = {};
+    await hooks["chat.headers"]({ model: { providerID: plugin.id }, sessionID }, { headers });
+    const sent = await loaded.fetch(loaded.baseURL + "/chat/completions", {
+      method: "POST", headers, body: JSON.stringify(body),
+    });
+    const { metadata, ...payload } = JSON.parse(sent.body);
+    assert.deepEqual(payload, { ...body, parallel_tool_calls: true });
+    assert.equal(sent.headers.get("accept"), body.stream ? "text/event-stream" : "application/json");
+    assert.equal(sent.headers.get("x-affinity"), metadata.session_id);
+    assert.equal(sent.headers.has("x-vibe-host-session"), false);
+    return metadata.session_id;
+  }
+  const first = await replay("session-a");
+  assert.match(first, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.notEqual(await replay("session-b"), first);
+  assert.equal(await replay("session-a", { ...input, stream: false, messages: [] }), first);
+  const headers = {};
+  await hooks["chat.headers"]({ model: { providerID: "other" }, sessionID: "other" }, { headers });
+  assert.deepEqual(headers, {});
 });
 
 test("loader without an api login returns no baseURL", async () => {

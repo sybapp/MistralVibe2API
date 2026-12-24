@@ -25,7 +25,7 @@
  * front of it.
  */
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { machine, release } from "node:os";
 
@@ -240,10 +240,9 @@ const DROP_HEADERS = new Set([
   "via",
 ]);
 
-/** True when a JSON body string asks for a streamed completion. */
+/** True when a parsed or serialized JSON body asks for a streamed completion. */
 export function isStreamBody(body) {
-  if (typeof body !== "string") return false;
-  return /"stream"\s*:\s*true/.test(body);
+  return parseJson(body)?.stream === true;
 }
 
 /**
@@ -380,13 +379,9 @@ export function hostFacts() {
   if (platform) {
     facts.os = platform === "win32" ? "windows" : platform;
   }
-  if (typeof machine === "function") {
-    const m = machine();
-    if (m) facts.arch = m.toLowerCase();
-  } else if (typeof process !== "undefined" && process.arch) {
-    const arch = process.arch.toLowerCase();
-    facts.arch = platform === "linux" ? (LINUX_ARCH_MAP[arch] ?? arch) : arch;
-  }
+  // Bun can return process.arch aliases from os.machine() on Linux.
+  const arch = (machine?.() || process.arch).toLowerCase();
+  facts.arch = platform === "linux" ? (LINUX_ARCH_MAP[arch] ?? arch) : arch;
   const version =
     platform === "linux"
       ? readLinuxOsVersion() || release()
@@ -406,6 +401,7 @@ export function hostFacts() {
  *                          an older CLI.
  * @param opts.sessionId    the session to report (default: derived from the
  *                          conversation, in the CLI's UUID shape)
+ * @param opts.hostSessionId  host conversation seed when no explicit session ID is set
  * @param opts.maxImages    cap images per request for the body's model (0 or
  *                          unset leaves them alone); the CLI's own rewrite
  * @param opts.imageLimits  the per-model ceilings (default MODEL_IMAGE_LIMITS)
@@ -418,6 +414,7 @@ export function prepareVibeRequest(
     attribution = true,
     version,
     sessionId,
+    hostSessionId,
     maxImages = 0,
     imageLimits,
     imageLimitOverrides,
@@ -445,7 +442,7 @@ export function prepareVibeRequest(
         call_type: metadata.call_type ?? "main_call",
         host_kind: metadata.host_kind ?? "local",
         terminal_emulator: metadata.terminal_emulator ?? "unknown",
-        session_id: metadata.session_id ?? vibeSessionId(body, { sessionId }),
+        session_id: metadata.session_id ?? vibeSessionId(body, { sessionId, hostSessionId }),
         message_id: metadata.message_id ?? vibeMessageId(),
       },
     };
@@ -487,6 +484,10 @@ export function prepareVibeRequest(
  */
 export function vibeSessionId(body, opts = {}) {
   if (typeof opts.sessionId === "string" && opts.sessionId) return opts.sessionId;
+  if (opts.hostSessionId) {
+    const bytes = createHash("sha256").update(opts.hostSessionId).digest().subarray(0, 16);
+    return sessionUuid(bytes);
+  }
   return uuidFromSeed(sessionFingerprint(body));
 }
 
@@ -501,9 +502,13 @@ function uuidFromSeed(hex) {
     state = Math.imul(state ^ (hex.charCodeAt(i % hex.length) + i * 131), 0x01000193);
     bytes.push((state >>> 24) & 0xff);
   }
+  return sessionUuid(bytes);
+}
+
+function sessionUuid(bytes) {
   bytes[6] = (bytes[6] & 0x0f) | 0x40;
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const s = bytes.map((b) => b.toString(16).padStart(2, "0")).join("");
+  const s = Buffer.from(bytes).toString("hex");
   return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20)}`;
 }
 
@@ -541,7 +546,7 @@ function sessionFingerprint(body) {
  * @param opts.platform           true for MistralPlatformHTTPClient / httpx2 calls (httpx2 UA, Accept: * / *, no Content-Type)
  * @param opts.affinityId         session id forwarded as x-affinity for KV-cache routing
  * @param opts.extraHeaders       extra headers to set, e.g. { origin: "https://chat.mistral.ai" }
- * @param opts.body               request body (string), used to pick the Accept header
+ * @param opts.body               request body (parsed or serialized), used to pick the Accept header
  * @returns Headers carrying only the official-client fingerprint
  */
 export function sanitizeHeaders(incoming, opts = {}) {

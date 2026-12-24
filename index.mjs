@@ -174,6 +174,12 @@ const MistralVibePlugin = async (input, options = {}) => {
    */
 
   return {
+    "chat.headers"({ model, sessionID }, { headers }) {
+      if (model?.providerID === PROVIDER && sessionID && opts.attribution && !opts.vibeSessionId) {
+        headers["x-vibe-host-session"] = encodeURIComponent(sessionID);
+      }
+    },
+
     config: async (cfg) => {
       cfg.provider ??= {};
       cfg.provider[PROVIDER] ??= {
@@ -273,6 +279,7 @@ const MistralVibePlugin = async (input, options = {}) => {
           async fetch(input, init) {
             const url = input instanceof Request ? input.url : String(input);
             const pathname = new URL(url).pathname.replace(/\/+$/, "");
+            const incoming = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
             let body = init?.body;
             const method = init?.method ?? (input instanceof Request ? input.method : "GET");
             const methodUpper = method.toUpperCase();
@@ -288,6 +295,7 @@ const MistralVibePlugin = async (input, options = {}) => {
                   attribution: opts.attribution,
                   version: resolvedVersion,
                   sessionId: opts.vibeSessionId,
+                  hostSessionId: incoming.get("x-vibe-host-session"),
                   maxImages: maxImagesNow(),
                   imageLimitOverrides: imageLimitOverridesNow(),
                 });
@@ -301,8 +309,10 @@ const MistralVibePlugin = async (input, options = {}) => {
               methodUpper === "GET" &&
               (pathname.endsWith("/models") ||
                 pathname.endsWith("/model-catalog") ||
+                pathname.endsWith("/connectors/bootstrap") ||
+                pathname.endsWith("/api/vibe/whoami") ||
                 pathname.includes("/billing/"));
-            const headers = sanitizeHeaders(init?.headers ?? (input instanceof Request ? input.headers : undefined), {
+            const headers = sanitizeHeaders(incoming, {
               apiKey,
               userAgent: opts.userAgent,
               platformUserAgent: opts.platformUserAgent,
@@ -311,7 +321,7 @@ const MistralVibePlugin = async (input, options = {}) => {
               platform: isPlatform,
               affinityId: prepared?.metadata?.session_id,
               extraHeaders: opts.extraHeaders,
-              body,
+              body: prepared ?? body,
             });
             return fetch(input, { ...init, ...(body === undefined ? {} : { body }), headers });
           },

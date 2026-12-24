@@ -247,7 +247,7 @@ async function handleChatCompletions(req, res, config, stats, versionResolver) {
       method: "POST",
       affinityId: prepared?.metadata?.session_id,
       extraHeaders: config.extraHeaders,
-      body: payload,
+      body: prepared,
     }),
     body: payload,
   });
@@ -300,7 +300,7 @@ async function handleAnthropicMessages(req, res, config, stats, versionResolver)
       method: "POST",
       affinityId: prepared?.metadata?.session_id,
       extraHeaders: config.extraHeaders,
-      body: payload,
+      body: prepared,
     }),
     body: payload,
   });

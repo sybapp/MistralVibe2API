@@ -59,8 +59,8 @@ x-affinity: <metadata.session_id>
 要点：
 
 - **User-Agent 按客户端区分**：
-  - 对话（`POST /v1/chat/completions`）与单模型查询（`GET /v1/models/<id>`）：`mistral-client-python/Mistral-Vibe/3.2.9`（来自 `vibe/utils/http.py` 的 `get_user_agent("mistral")`，覆盖了 SDK 默认 UA），并附带 `x-affinity: <session_id>`。
-  - 平台 GET 接口（`GET /v1/model-catalog`、`GET /v1/models` 列表、`/api/vibe/whoami`、`/v1/billing/*`）：使用 `httpx2`，UA 为 `python-httpx2/2.16.0`，`Accept: */*`，无 `Content-Type`。
+  - 对话（`POST /v1/chat/completions`）与单模型查询（`GET /v1/models/<id>`）：`mistral-client-python/Mistral-Vibe/3.2.9`（来自 `vibe/utils/http.py` 的 `get_user_agent("mistral")`，覆盖了 SDK 默认 UA），仅对话请求附带 `x-affinity: <session_id>`。
+  - 平台 GET 接口（`GET /v1/model-catalog`、`GET /v1/models` 列表、`/v1/connectors/bootstrap`、`/api/vibe/whoami`、`/v1/billing/*`）：使用 `httpx2`，UA 为 `python-httpx2/2.16.0`，`Accept: */*`，无 `Content-Type`。
   - 所有请求均显式发送 `Accept-Encoding: gzip, deflate, br`。
 - 请求体就是标准 OpenAI chat completions；`reasoning_effort` 只对会推理的模型发；存在非空 `tools` 且调用方未显式设置时补齐 `parallel_tool_calls: true`；Mistral 拒绝 greedy sampling 带 `top_p`，所以 CLI 有温度时才带 `top_p`。
 - 响应是标准 OpenAI SSE（`choices[0].delta.content` 可能是字符串，也可能是 `[{type:"text"}]` / `[{type:"thinking"}]` 分片数组；usage 在最后一个 chunk）。
@@ -146,12 +146,12 @@ x-affinity: <metadata.session_id>
 ```
 
 - **`session_id` 按对话稳定，且是 CLI 的形状**：官方 CLI 的会话 ID 是**完整小写 UUID**（v3.2.3 的 `vibe --session-id UUID` 只接受这种形状，会话目录名取它的前 8 位）。
-  代理由首条用户消息派生同一个 UUIDv4，同一对话的多轮请求归为同一会话，同时写入请求头 `x-affinity`；原来发的 `vibe-<8位hex>` 是任何 CLI 版本都不会产生的形状，已改掉
+  插件从 Magpie/OpenCode 的 `chat.headers` 钩子获取 `sessionID`，派生稳定的 UUID 并同步到 `x-affinity`。宿主未提供会话 ID 时和独立代理一样，回退到首条用户消息，相同开场白可能共用 ID。
 - **`message_id`**：按请求生成 `message-<24位小写hex>`（对齐 `_delivery_receipts.py`），调用方显式传入时优先保留
 - 想固定会话时用 `VIBE_SESSION_ID`（插件选项 `vibeSessionId`）；调用方在 `metadata.session_id` 里显式给出的值仍然优先
 - 调用方显式提供的同名字段优先（逐字段保留）
 - **`version` / `agent_version` / `client_version` 跟官方 CLI 版本走**：v3.1.5 之前它们也是 3.1.5，v3.2.0 起是 CLI 的 `__version__`（当前 3.2.9，见 `src/core.mjs` 的 `VIBE_CLI_VERSION`）。默认静态固定为 `3.2.9`（不发联网请求）；也可用 `VIBE_CLI_VERSION`（插件选项 `vibeVersion`）自定义版本号，或显式设为 `"auto"` / `"latest"` 自动追踪上游最新版本。
-- `os`、`arch`、`os_version` 对齐 `vibe/utils/platform.py`：Linux 使用 `os.machine()` 与 `/etc/os-release`（`VERSION_ID`/`VERSION`），macOS 读取 `SystemVersion.plist` 的 `ProductVersion`，Windows 使用 `windows` 与 `os.release()`，读取失败时回退 `os.release()`。
+- `os`、`arch`、`os_version` 对齐 `vibe/utils/platform.py`：Linux 将 Bun 的 `arm64`、`x64` 架构名分别映射为 `aarch64`、`x86_64`，系统版本读取 `/etc/os-release`（`VERSION_ID`/`VERSION`），macOS 读取 `SystemVersion.plist` 的 `ProductVersion`，Windows 使用 `windows` 与 `os.release()`，读取失败时回退 `os.release()`。
 - 同时按 Mistral schema 清理 assistant 消息里的 `reasoning_content` / `reasoning`（否则 422，这是 PR 修的另一半问题），并在有非空 `tools` 时补齐 `parallel_tool_calls: true`。
 - **没有伪造的部分**：`user_plan`、`parent_session_id`、`experiment_attributes` 依赖账号或会话内部状态，代理不发；CLI 的 `metadata` 里它们本身也常是缺省的（`exclude_none`）
 

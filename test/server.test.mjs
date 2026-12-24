@@ -171,7 +171,7 @@ test("POST /v1/chat/completions passes non-streaming replies through", async () 
     const res = await fetch(`http://127.0.0.1:${proxy.port}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "deepseek-v4-1-flash-1017", metadata: { session: "keep" },
+      body: JSON.stringify({ model: "deepseek-v4-1-flash-1017", metadata: { session: "keep", example: { stream: true } }, stream: false,
         messages: [{ role: "assistant", content: "previous", reasoning_content: "thought", reasoning: "alias" }] }),
     });
     assert.equal(res.status, 200);
