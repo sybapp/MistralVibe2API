@@ -182,7 +182,7 @@ test("POST /v1/chat/completions passes non-streaming replies through", async () 
     assert.equal(sent.metadata.call_source, "vibe_code");
     assert.equal(sent.metadata.session, "keep");
     assert.equal(sent.metadata.host_kind, "local", "the attribution rides along");
-    // the block names the CLI release it copies (v3.2.9)
+    // the block names the CLI release it copies (v3.2.10)
     assert.equal(sent.metadata.version, VIBE_CLI_VERSION);
     assert.equal(sent.metadata.agent_version, VIBE_CLI_VERSION);
     assert.equal(sent.metadata.client_version, VIBE_CLI_VERSION);

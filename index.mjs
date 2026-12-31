@@ -302,7 +302,7 @@ const MistralVibePlugin = async (input, options = {}) => {
                 body = JSON.stringify(prepared);
               }
             }
-            // In mistral-vibe 3.2.9, GET /v1/models (list), /v1/model-catalog,
+            // In mistral-vibe 3.2.10, GET /v1/models (list), /v1/model-catalog,
             // and /v1/billing/* share the httpx2 platform client; single-model
             // GET /v1/models/<id> uses MistralCatalogueFetcher's Vibe UA.
             const isPlatform =
@@ -400,7 +400,7 @@ const MistralVibePlugin = async (input, options = {}) => {
           platform: true,
         });
         // Both /v1/model-catalog and GET /v1/models (list) go through
-        // ModelCatalogClient's httpx2 client in mistral-vibe 3.2.9.
+        // ModelCatalogClient's httpx2 client in mistral-vibe 3.2.10.
         try {
           const catalog = await fetch(
             `${opts.upstreamBase}/model-catalog?surface=vibe-code`,

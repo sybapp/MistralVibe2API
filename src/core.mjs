@@ -2,12 +2,12 @@
  * Shared core for MistralVibe2API.
  *
  * What the official Vibe CLI actually sends (verified against the
- * mistralai/mistral-vibe source and live v3.2.9 traffic capture):
+ * mistralai/mistral-vibe source and live v3.2.10 traffic capture, 2026-12-31):
  *
  *   POST https://api.mistral.ai/v1/chat/completions
  *   Authorization: Bearer <Vibe API key>          (key created at
  *                                                    chat.mistral.ai/code/extensions)
- *   User-Agent: mistral-client-python/Mistral-Vibe/3.2.9
+ *   User-Agent: mistral-client-python/Mistral-Vibe/3.2.10
  *                                                 (vibe/utils/http.py get_user_agent)
  *   Accept: text/event-stream                     (when stream: true)
  *   Accept-Encoding: gzip, deflate, br
@@ -43,7 +43,7 @@ export const UPSTREAM_ORIGIN = "https://api.mistral.ai";
  * Override with the VIBE_CLI_VERSION env var (or plugin option) when the
  * release moves, the same way VIBE_USER_AGENT overrides the User-Agent.
  */
-export const VIBE_CLI_VERSION = "3.2.9";
+export const VIBE_CLI_VERSION = "3.2.10";
 
 /**
  * User-Agent of the official Vibe CLI for Mistral backend calls

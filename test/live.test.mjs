@@ -369,7 +369,7 @@ test("the Vibe CLI fingerprint is what we send", live, async () => {
 test("a proxied request carries the CLI's own attribution block", live, async () => {
   const { model } = await ensureSetup();
   // The attribution block is what lands the completion in the Vibe request
-  // marts; it must look like the provider request an official CLI v3.2.9
+  // marts; it must look like the provider request an official CLI v3.2.10
   // makes (build_request_metadata -> TelemetryRequestMetadata).
   const prepared = prepareVibeRequest({
     model,

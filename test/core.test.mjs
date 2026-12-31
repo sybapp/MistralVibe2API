@@ -190,7 +190,7 @@ test("prepareVibeRequest rides the full CLI attribution block", () => {
   assert.equal(metadata.host_kind, "local");
   assert.equal(metadata.agent_entrypoint, "cli");
   assert.equal(metadata.client_name, "vibe_cli");
-  // the CLI release the block reports (v3.2.9's __version__)
+  // the CLI release the block reports (v3.2.10's __version__)
   assert.equal(metadata.client_version, VIBE_CLI_VERSION);
   assert.equal(metadata.agent_version, VIBE_CLI_VERSION);
   assert.equal(metadata.version, VIBE_CLI_VERSION);
